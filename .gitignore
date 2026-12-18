@@ -10,3 +10,8 @@ venv/
 data/
 reports/
 .DS_Store
+
+# Desktop UI & Tauri build artifacts
+desktop/ui/node_modules/
+desktop/ui/dist/
+desktop/src-tauri/target/

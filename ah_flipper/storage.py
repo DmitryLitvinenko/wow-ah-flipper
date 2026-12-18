@@ -17,8 +17,12 @@ class MarketStorage:
     self._init_schema()
 
   def _connect(self) -> sqlite3.Connection:
-    conn = sqlite3.connect(self.db_path)
+    conn = sqlite3.connect(self.db_path, timeout=5.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
   def _init_schema(self) -> None:
@@ -77,6 +81,24 @@ class MarketStorage:
           unit_price_copper INTEGER NOT NULL,
           fee_rate REAL NOT NULL DEFAULT 0.05,
           note TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS watchlist (
+          item_id INTEGER PRIMARY KEY,
+          tag TEXT NOT NULL DEFAULT 'trading',
+          target_buy INTEGER,
+          target_sell INTEGER,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS blacklist (
+          item_id INTEGER PRIMARY KEY,
+          reason TEXT NOT NULL DEFAULT '',
+          event_tag TEXT NOT NULL DEFAULT 'manual',
+          expires_at TEXT,
+          created_at TEXT NOT NULL
         );
         """
       )
@@ -347,3 +369,187 @@ class MarketStorage:
       "net_profit": total_revenue - total_spent,
       "by_item": by_item,
     }
+
+  def get_latest_snapshot_meta(
+    self,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+  ) -> dict[str, Any]:
+    with self._connect() as conn:
+      latest = conn.execute(
+        """
+        SELECT id, fetched_at, last_modified, source_type, items_count
+        FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ? AND source_type = 'commodities'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchone()
+      cnt = conn.execute(
+        """
+        SELECT COUNT(*) AS c FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ? AND source_type = 'commodities'
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchone()
+    if not latest:
+      return {
+        "latest_id": 0,
+        "fetched_at": "",
+        "last_modified": "",
+        "items_count": 0,
+        "total_snapshots": 0,
+      }
+    return {
+      "latest_id": int(latest["id"]),
+      "fetched_at": str(latest["fetched_at"]),
+      "last_modified": str(latest["last_modified"]),
+      "items_count": int(latest["items_count"]),
+      "total_snapshots": int(cnt["c"]) if cnt else 0,
+    }
+
+  def get_item_series(
+    self,
+    item_id: int,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+    limit: int = 336,
+  ) -> list[dict[str, Any]]:
+    """Fast indexed lookup of a single item's historical orderbook snapshots."""
+    with self._connect() as conn:
+      rows = conn.execute(
+        """
+        SELECT s.id AS snapshot_id, s.fetched_at, o.min_unit, o.qty_at_min,
+               o.p10_unit, o.p25_unit, o.median_unit, o.total_qty,
+               o.listings, o.reset_cost_to_p10, o.reset_qty_to_p10
+        FROM orderbook o
+        JOIN snapshots s ON s.id = o.snapshot_id
+        WHERE o.item_id = ? AND s.region = ? AND s.ruleset_id = ?
+          AND s.house_id = ? AND s.source_type = 'commodities'
+        ORDER BY s.id DESC LIMIT ?
+        """,
+        (item_id, region, ruleset_id, house_id, limit),
+      ).fetchall()
+    return [dict(r) for r in reversed(rows)]
+
+  def search_items(
+    self,
+    query: str,
+    lang: str = "ru",
+    limit: int = 30,
+  ) -> list[dict[str, Any]]:
+    q = query.strip()
+    with self._connect() as conn:
+      if not q:
+        rows = conn.execute(
+          """
+          SELECT item_id, name, vendor_price
+          FROM item_locales
+          WHERE lang = ?
+          ORDER BY updated_at DESC LIMIT ?
+          """,
+          (lang, limit),
+        ).fetchall()
+      elif q.isdigit():
+        rows = conn.execute(
+          """
+          SELECT item_id, name, vendor_price
+          FROM item_locales
+          WHERE lang = ? AND (item_id = ? OR CAST(item_id AS TEXT) LIKE ?)
+          LIMIT ?
+          """,
+          (lang, int(q), f"%{q}%", limit),
+        ).fetchall()
+      else:
+        rows = conn.execute(
+          """
+          SELECT item_id, name, vendor_price
+          FROM item_locales
+          WHERE lang = ? AND LOWER(name) LIKE LOWER(?)
+          ORDER BY LENGTH(name) ASC LIMIT ?
+          """,
+          (lang, f"%{q}%", limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+  def list_watchlist(self) -> list[dict[str, Any]]:
+    with self._connect() as conn:
+      rows = conn.execute(
+        "SELECT * FROM watchlist ORDER BY updated_at DESC"
+      ).fetchall()
+    return [dict(r) for r in rows]
+
+  def upsert_watchlist(
+    self,
+    item_id: int,
+    tag: str = "trading",
+    target_buy: int | None = None,
+    target_sell: int | None = None,
+    notes: str = "",
+  ) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      existing = conn.execute(
+        "SELECT created_at FROM watchlist WHERE item_id = ?",
+        (item_id,),
+      ).fetchone()
+      created_at = str(existing["created_at"]) if existing else now
+      conn.execute(
+        """
+        INSERT OR REPLACE INTO watchlist (
+          item_id, tag, target_buy, target_sell, notes, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (item_id, tag, target_buy, target_sell, notes, created_at, now),
+      )
+
+  def remove_watchlist(self, item_id: int) -> None:
+    with self._connect() as conn:
+      conn.execute("DELETE FROM watchlist WHERE item_id = ?", (item_id,))
+
+  def list_blacklist(self, active_only: bool = True) -> list[dict[str, Any]]:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      if active_only:
+        rows = conn.execute(
+          """
+          SELECT * FROM blacklist
+          WHERE expires_at IS NULL OR expires_at > ?
+          ORDER BY created_at DESC
+          """,
+          (now,),
+        ).fetchall()
+      else:
+        rows = conn.execute(
+          "SELECT * FROM blacklist ORDER BY created_at DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+  def get_active_blacklisted_ids(self) -> set[int]:
+    return {int(r["item_id"]) for r in self.list_blacklist(active_only=True)}
+
+  def add_blacklist(
+    self,
+    item_id: int,
+    reason: str = "",
+    event_tag: str = "manual",
+    expires_at: str | None = None,
+  ) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      conn.execute(
+        """
+        INSERT OR REPLACE INTO blacklist (
+          item_id, reason, event_tag, expires_at, created_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (item_id, reason, event_tag, expires_at, now),
+      )
+
+  def remove_blacklist(self, item_id: int) -> None:
+    with self._connect() as conn:
+      conn.execute("DELETE FROM blacklist WHERE item_id = ?", (item_id,))

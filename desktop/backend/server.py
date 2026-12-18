@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""Zero-dependency local HTTP/SSE API server for WoW Forever AH Flipper Desktop v2.0."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import mimetypes
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+  sys.path.insert(0, str(ROOT_DIR))
+
+from ah_flipper import __version__
+from ah_flipper.analytics import (
+  EVENT_PRESETS,
+  compute_auto_ladder,
+  compute_heatmap,
+  compute_troll_filtered_stats,
+  scan_1c_deposit_swings,
+)
+from ah_flipper.config import load_blizzard_settings
+from ah_flipper.localization import ItemLocalizer
+from ah_flipper.orderbook import (
+  analyze_orderbook,
+  attach_localization,
+  attach_sell_peak_localization,
+  build_auctionator_import_string,
+  find_sell_peaks,
+  infer_house_fee,
+)
+from ah_flipper.storage import MarketStorage
+
+DB_PATH = ROOT_DIR / "data" / "market.db"
+WATCH_LOG_PATH = ROOT_DIR / "data" / "watch.log"
+LOCK_PATH = ROOT_DIR / "data" / "collect.lock"
+STATIC_DIR = ROOT_DIR / "desktop" / "ui" / "dist"
+
+
+class FlipperService:
+  """Thread-safe service layer with snapshot-keyed caching over MarketStorage."""
+
+  def __init__(self) -> None:
+    self.settings = load_blizzard_settings(ROOT_DIR)
+    self.storage = MarketStorage(DB_PATH)
+    self._cache_lock = threading.Lock()
+    self._history_cache: dict[str, Any] = {"snap_id": -1, "data": None}
+    self._swings_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+
+  def _get_target(self) -> tuple[str, int, int]:
+    return (
+      self.settings.region.lower(),
+      int(self.settings.ruleset_id),
+      int(self.settings.house_id),
+    )
+
+  def _load_history_cached(self) -> tuple[list[dict[str, Any]], dict[tuple[int, int], list[dict[str, Any]]], int, str, int]:
+    region, ruleset_id, house_id = self._get_target()
+    meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+    snap_id = int(meta["latest_id"])
+    with self._cache_lock:
+      if self._history_cache["snap_id"] == snap_id and self._history_cache["data"] is not None:
+        return (*self._history_cache["data"], snap_id)
+
+    loaded = self.storage.load_history(region, ruleset_id, house_id)
+    with self._cache_lock:
+      self._history_cache = {"snap_id": snap_id, "data": loaded}
+    return (*loaded, snap_id)
+
+  def get_status(self) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+    db_size_mb = round(DB_PATH.stat().st_size / (1024 * 1024), 2) if DB_PATH.exists() else 0.0
+
+    log_lines: list[str] = []
+    if WATCH_LOG_PATH.exists():
+      try:
+        raw = WATCH_LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+        log_lines = raw[-40:]
+      except OSError:
+        log_lines = []
+
+    watch_running = False
+    try:
+      res = subprocess.run(
+        ["pgrep", "-f", "cli.py watch"],
+        capture_output=True,
+        text=True,
+        timeout=2,
+      )
+      watch_running = res.returncode == 0
+    except Exception:
+      watch_running = False
+
+    return {
+      "version": __version__,
+      "region": region.upper(),
+      "ruleset_id": ruleset_id,
+      "house_id": house_id,
+      "db_size_mb": db_size_mb,
+      "watch_running": watch_running,
+      "watch_log_tail": log_lines,
+      **meta,
+    }
+
+  def get_scanner(
+    self,
+    budget_gold: float = 83.0,
+    min_roi: float = 12.0,
+    lang: str = "ru",
+    top: int = 30,
+  ) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    latest_rows, history, hourly_count, latest_ts, snap_id = self._load_history_cached()
+    fee_rate = infer_house_fee(house_id)
+    muted_ids = self.storage.get_active_blacklisted_ids()
+
+    opps = analyze_orderbook(
+      latest_rows=latest_rows,
+      history_by_item=history,
+      budget_copper=int(round(budget_gold * 10000)),
+      fee_rate=fee_rate,
+      min_roi_pct=min_roi,
+      commodities_only=True,
+      limit=top + len(muted_ids),
+    )
+    opps = [o for o in opps if o.item_id not in muted_ids][:top]
+
+    peaks = find_sell_peaks(
+      latest_rows=latest_rows,
+      history_by_item=history,
+      limit=20 + len(muted_ids),
+    )
+    peaks = [p for p in peaks if p.item_id not in muted_ids][:15]
+
+    all_ids = list({o.item_id for o in opps} | {p.item_id for p in peaks})
+    locales = self.storage.get_item_locales(all_ids, lang)
+    attach_localization(opps, locales)
+    attach_sell_peak_localization(peaks, locales)
+
+    auctionator_str = build_auctionator_import_string("AHFlipperV2", opps)
+    return {
+      "snapshot_id": snap_id,
+      "snapshots_count": hourly_count,
+      "latest_ts": latest_ts,
+      "budget_gold": budget_gold,
+      "fee_rate": fee_rate,
+      "muted_count": len(muted_ids),
+      "auctionator_string": auctionator_str,
+      "opportunities": [asdict(o) for o in opps],
+      "sell_peaks": [asdict(p) for p in peaks],
+    }
+
+  def get_1c_swings(
+    self,
+    min_daily_vol: int = 300,
+    min_roi: float = 20.0,
+    lang: str = "ru",
+  ) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+    snap_id = int(meta["latest_id"])
+    muted_ids = self.storage.get_active_blacklisted_ids()
+    cache_key = (snap_id, min_daily_vol, round(min_roi, 1), lang, tuple(sorted(muted_ids)))
+    with self._cache_lock:
+      cached = self._swings_cache.get(cache_key)
+    if cached is None:
+      cached = scan_1c_deposit_swings(
+        storage=self.storage,
+        region=region,
+        ruleset_id=ruleset_id,
+        house_id=house_id,
+        lang=lang,
+        blacklisted_ids=muted_ids,
+        min_daily_vol=min_daily_vol,
+        min_roi=min_roi,
+        limit=80,
+      )
+      with self._cache_lock:
+        if len(self._swings_cache) > 12:
+          self._swings_cache.clear()
+        self._swings_cache[cache_key] = cached
+    return {
+      "snapshot_id": snap_id,
+      "count": len(cached),
+      "items": cached,
+    }
+
+  def get_watchlist_enriched(self, lang: str = "ru") -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    entries = self.storage.list_watchlist()
+    item_ids = [int(e["item_id"]) for e in entries]
+    locales = self.storage.get_item_locales(item_ids, lang)
+    muted_ids = self.storage.get_active_blacklisted_ids()
+
+    enriched: list[dict[str, Any]] = []
+    for e in entries:
+      iid = int(e["item_id"])
+      loc = locales.get(iid, {})
+      series = self.storage.get_item_series(iid, region, ruleset_id, house_id, limit=240)
+      stats = compute_troll_filtered_stats(series)
+      target_buy = e["target_buy"]
+      target_sell = e["target_sell"]
+      cur_min = stats["current_min"]
+
+      buy_hit = bool(target_buy and cur_min > 0 and cur_min <= int(target_buy))
+      sell_hit = bool(target_sell and cur_min > 0 and cur_min >= int(target_sell))
+      v_price = loc.get("vendor_price")
+
+      enriched.append(
+        {
+          "item_id": iid,
+          "name": str(loc.get("name") or f"Item #{iid}"),
+          "vendor_price": v_price,
+          "is_1c_deposit": not v_price or int(v_price) <= 0,
+          "is_muted": iid in muted_ids,
+          "tag": e["tag"],
+          "target_buy": target_buy,
+          "target_sell": target_sell,
+          "notes": e["notes"],
+          "buy_hit": buy_hit,
+          "sell_hit": sell_hit,
+          **stats,
+        }
+      )
+    return {"count": len(enriched), "items": enriched}
+
+  def get_item_inspector(
+    self,
+    item_id: int,
+    lang: str = "ru",
+    limit: int = 240,
+    qty: int = 100,
+    buy_price: int | None = None,
+  ) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    series = self.storage.get_item_series(item_id, region, ruleset_id, house_id, limit=limit)
+    stats = compute_troll_filtered_stats(series)
+    heatmap = compute_heatmap(series, utc_offset_hours=2)
+    locales = self.storage.get_item_locales([item_id], lang)
+    loc = locales.get(item_id, {})
+    v_price = loc.get("vendor_price")
+
+    effective_buy = buy_price if (buy_price and buy_price > 0) else max(1, stats["current_min"] or stats["min_p05"])
+    ladder = compute_auto_ladder(
+      qty=qty,
+      buy_price=effective_buy,
+      stats=stats,
+      vendor_price=v_price,
+      fee_rate=infer_house_fee(house_id),
+    )
+
+    watched = {int(w["item_id"]): w for w in self.storage.list_watchlist()}
+    muted = self.storage.get_active_blacklisted_ids()
+
+    return {
+      "item_id": item_id,
+      "name": str(loc.get("name") or f"Item #{item_id}"),
+      "vendor_price": v_price,
+      "is_1c_deposit": not v_price or int(v_price) <= 0,
+      "in_watchlist": item_id in watched,
+      "watchlist_entry": watched.get(item_id),
+      "is_muted": item_id in muted,
+      "stats": stats,
+      "heatmap": heatmap,
+      "ladder": ladder,
+      "series": series,
+    }
+
+  def get_blacklist_enriched(self, lang: str = "ru") -> dict[str, Any]:
+    rows = self.storage.list_blacklist(active_only=True)
+    ids = [int(r["item_id"]) for r in rows]
+    locales = self.storage.get_item_locales(ids, lang)
+    items = [
+      {
+        **r,
+        "name": str(locales.get(int(r["item_id"]), {}).get("name") or f"Item #{r['item_id']}"),
+      }
+      for r in rows
+    ]
+    return {"count": len(items), "items": items, "presets": EVENT_PRESETS}
+
+  def launch_watch_console(self, minute: int = 4) -> dict[str, Any]:
+    """Open macOS Terminal.app running the foreground cli.py watch loop."""
+    cmd = f"cd '{ROOT_DIR}' && python3 cli.py watch --analyze --minute {int(minute)}"
+    escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
+    applescript = f'tell application "Terminal"\nactivate\ndo script "{escaped}"\nend tell'
+    try:
+      subprocess.run(["osascript", "-e", applescript], check=True, capture_output=True, text=True, timeout=5)
+      return {"ok": True, "command": cmd, "message": "Launched Terminal.app with cli.py watch"}
+    except Exception as exc:
+      return {"ok": False, "command": cmd, "error": str(exc)}
+
+  def trigger_collect_now(self) -> dict[str, Any]:
+    """Run one-shot cli.py collect with file lock to avoid clashing with watch."""
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_PATH, "w", encoding="utf-8") as lock_file:
+      try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+      except BlockingIOError:
+        return {"ok": False, "error": "Another collect process is already running."}
+      try:
+        proc = subprocess.run(
+          [sys.executable, str(ROOT_DIR / "cli.py"), "collect"],
+          cwd=str(ROOT_DIR),
+          capture_output=True,
+          text=True,
+          timeout=60,
+        )
+        return {
+          "ok": proc.returncode == 0,
+          "stdout": proc.stdout[-1000:],
+          "stderr": proc.stderr[-1000:],
+        }
+      except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+      finally:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+SERVICE = FlipperService()
+
+
+class FlipperHTTPHandler(BaseHTTPRequestHandler):
+  """REST + SSE + Static File HTTP handler."""
+
+  protocol_version = "HTTP/1.1"
+
+  def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    return
+
+  def _send_cors_headers(self) -> None:
+    self.send_header("Access-Control-Allow-Origin", "*")
+    self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+    self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+  def _send_json(self, payload: Any, status: int = 200) -> None:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    self.send_response(status)
+    self._send_cors_headers()
+    self.send_header("Content-Type", "application/json; charset=utf-8")
+    self.send_header("Content-Length", str(len(body)))
+    self.end_headers()
+    self.wfile.write(body)
+
+  def _read_json(self) -> dict[str, Any]:
+    length = int(self.headers.get("Content-Length", "0") or "0")
+    if length <= 0:
+      return {}
+    raw = self.rfile.read(length)
+    return json.loads(raw.decode("utf-8"))
+
+  def do_OPTIONS(self) -> None:
+    self.send_response(HTTPStatus.NO_CONTENT)
+    self._send_cors_headers()
+    self.send_header("Content-Length", "0")
+    self.end_headers()
+
+  def do_GET(self) -> None:
+    parsed = urlparse(self.path)
+    path = parsed.path
+    qs = parse_qs(parsed.query)
+
+    def q_str(key: str, default: str) -> str:
+      return qs.get(key, [default])[0]
+
+    def q_int(key: str, default: int) -> int:
+      try:
+        return int(qs.get(key, [str(default)])[0])
+      except ValueError:
+        return default
+
+    def q_float(key: str, default: float) -> float:
+      try:
+        return float(qs.get(key, [str(default)])[0])
+      except ValueError:
+        return default
+
+    try:
+      if path == "/api/health":
+        self._send_json({"ok": True, "version": __version__})
+        return
+      if path == "/api/status":
+        self._send_json(SERVICE.get_status())
+        return
+      if path == "/api/scanner":
+        self._send_json(
+          SERVICE.get_scanner(
+            budget_gold=q_float("budget", 83.0),
+            min_roi=q_float("min_roi", 12.0),
+            lang=q_str("lang", "ru"),
+            top=q_int("top", 30),
+          )
+        )
+        return
+      if path == "/api/swings":
+        self._send_json(
+          SERVICE.get_1c_swings(
+            min_daily_vol=q_int("min_vol", 300),
+            min_roi=q_float("min_roi", 20.0),
+            lang=q_str("lang", "ru"),
+          )
+        )
+        return
+      if path == "/api/watchlist":
+        self._send_json(SERVICE.get_watchlist_enriched(lang=q_str("lang", "ru")))
+        return
+      if path == "/api/blacklist":
+        self._send_json(SERVICE.get_blacklist_enriched(lang=q_str("lang", "ru")))
+        return
+      if path == "/api/search":
+        q = q_str("q", "")
+        lang = q_str("lang", "ru")
+        self._send_json({"items": SERVICE.storage.search_items(q, lang=lang, limit=30)})
+        return
+      if path.startswith("/api/item/"):
+        item_id = int(path.split("/api/item/")[1].split("/")[0])
+        bp_raw = qs.get("buy_price", [""])[0]
+        bp = int(bp_raw) if bp_raw.isdigit() else None
+        self._send_json(
+          SERVICE.get_item_inspector(
+            item_id=item_id,
+            lang=q_str("lang", "ru"),
+            limit=q_int("limit", 240),
+            qty=q_int("qty", 100),
+            buy_price=bp,
+          )
+        )
+        return
+      if path == "/api/events":
+        self._handle_sse()
+        return
+
+      # Serve built static frontend if present
+      self._serve_static(path)
+    except Exception as exc:
+      self._send_json({"error": str(exc)}, status=500)
+
+  def do_POST(self) -> None:
+    parsed = urlparse(self.path)
+    path = parsed.path
+    try:
+      data = self._read_json()
+      if path == "/api/watchlist":
+        SERVICE.storage.upsert_watchlist(
+          item_id=int(data["item_id"]),
+          tag=str(data.get("tag") or "trading"),
+          target_buy=int(data["target_buy"]) if data.get("target_buy") not in (None, "") else None,
+          target_sell=int(data["target_sell"]) if data.get("target_sell") not in (None, "") else None,
+          notes=str(data.get("notes") or ""),
+        )
+        self._send_json({"ok": True})
+        return
+      if path == "/api/blacklist":
+        hours = data.get("hours")
+        expires_at = None
+        if hours is not None and str(hours) != "":
+          expires_at = (datetime.now(timezone.utc) + timedelta(hours=float(hours))).isoformat()
+        SERVICE.storage.add_blacklist(
+          item_id=int(data["item_id"]),
+          reason=str(data.get("reason") or "Muted via Event Guard"),
+          event_tag=str(data.get("event_tag") or "manual"),
+          expires_at=expires_at,
+        )
+        self._send_json({"ok": True})
+        return
+      if path == "/api/blacklist/preset":
+        preset_key = str(data.get("preset") or "")
+        preset = EVENT_PRESETS.get(preset_key)
+        if not preset:
+          self._send_json({"error": f"Unknown preset: {preset_key}"}, status=400)
+          return
+        hours = float(data.get("hours") or preset["default_hours"])
+        expires_at = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+        for item in preset["items"]:
+          SERVICE.storage.add_blacklist(
+            item_id=int(item["item_id"]),
+            reason=str(preset["reason"]),
+            event_tag=preset_key,
+            expires_at=expires_at,
+          )
+        self._send_json({"ok": True, "muted_items": len(preset["items"]), "expires_at": expires_at})
+        return
+      if path == "/api/console/launch-watch":
+        minute = int(data.get("minute") or 4)
+        self._send_json(SERVICE.launch_watch_console(minute=minute))
+        return
+      if path == "/api/collect":
+        self._send_json(SERVICE.trigger_collect_now())
+        return
+      self._send_json({"error": "Not found"}, status=404)
+    except Exception as exc:
+      self._send_json({"error": str(exc)}, status=500)
+
+  def do_DELETE(self) -> None:
+    parsed = urlparse(self.path)
+    path = parsed.path
+    try:
+      if path.startswith("/api/watchlist/"):
+        item_id = int(path.split("/api/watchlist/")[1])
+        SERVICE.storage.remove_watchlist(item_id)
+        self._send_json({"ok": True})
+        return
+      if path.startswith("/api/blacklist/"):
+        item_id = int(path.split("/api/blacklist/")[1])
+        SERVICE.storage.remove_blacklist(item_id)
+        self._send_json({"ok": True})
+        return
+      self._send_json({"error": "Not found"}, status=404)
+    except Exception as exc:
+      self._send_json({"error": str(exc)}, status=500)
+
+  def _handle_sse(self) -> None:
+    self.send_response(200)
+    self._send_cors_headers()
+    self.send_header("Content-Type", "text/event-stream")
+    self.send_header("Cache-Control", "no-cache")
+    self.send_header("Connection", "keep-alive")
+    self.end_headers()
+
+    last_snap = -1
+    try:
+      while True:
+        status = SERVICE.get_status()
+        cur_snap = int(status.get("latest_id") or 0)
+        if cur_snap != last_snap:
+          last_snap = cur_snap
+          msg = f"event: snapshot\ndata: {json.dumps(status, ensure_ascii=False)}\n\n"
+          self.wfile.write(msg.encode("utf-8"))
+          self.wfile.flush()
+        else:
+          self.wfile.write(b": heartbeat\n\n")
+          self.wfile.flush()
+        time.sleep(5)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+      return
+
+  def _serve_static(self, path: str) -> None:
+    if not STATIC_DIR.exists():
+      self._send_json({"message": "API running. Build desktop/ui to serve static frontend."})
+      return
+    rel = "index.html" if path in ("/", "") else path.lstrip("/")
+    target = (STATIC_DIR / rel).resolve()
+    if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+      target = STATIC_DIR / "index.html"
+    if not target.is_file():
+      self._send_json({"error": "Not found"}, status=404)
+      return
+    ctype, _ = mimetypes.guess_type(str(target))
+    body = target.read_bytes()
+    self.send_response(200)
+    self.send_header("Content-Type", ctype or "application/octet-stream")
+    self.send_header("Content-Length", str(len(body)))
+    self.end_headers()
+    self.wfile.write(body)
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
+  server = ThreadingHTTPServer((host, port), FlipperHTTPHandler)
+  print(f"AH Flipper Desktop API v{__version__} listening on http://{host}:{port}", flush=True)
+  try:
+    server.serve_forever()
+  except KeyboardInterrupt:
+    pass
+  finally:
+    server.server_close()
+
+
+if __name__ == "__main__":
+  parser = argparse.ArgumentParser(description="Local HTTP/SSE API server for AH Flipper Desktop")
+  parser.add_argument("--host", default="127.0.0.1")
+  parser.add_argument("--port", type=int, default=8741)
+  args = parser.parse_args()
+  run_server(host=args.host, port=args.port)

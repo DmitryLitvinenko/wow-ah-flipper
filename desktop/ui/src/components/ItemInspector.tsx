@@ -1,0 +1,448 @@
+import React, { useEffect, useState } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  Ban,
+  Calculator,
+  Clock,
+  Copy,
+  Layers,
+  Star,
+  TrendingUp,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
+
+interface Props {
+  itemId: number | null;
+  onClose: () => void;
+  onChanged: () => void;
+}
+
+export const ItemInspector: React.FC<Props> = ({ itemId, onClose, onChanged }) => {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [limit, setLimit] = useState(168);
+  const [qty, setQty] = useState(100);
+  const [buyPriceInput, setBuyPriceInput] = useState<string>("");
+  const [copied, setCopied] = useState(false);
+
+  const load = async (id: number, lim: number, q: number, bp?: number) => {
+    setLoading(true);
+    try {
+      const res = await api.getItemInspector(id, lim, q, bp);
+      setData(res);
+      if (bp === undefined && res?.stats?.current_min) {
+        setBuyPriceInput(String(res.stats.current_min));
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (itemId) {
+      setBuyPriceInput("");
+      load(itemId, limit, qty);
+    } else {
+      setData(null);
+    }
+  }, [itemId, limit]);
+
+  if (!itemId) return null;
+
+  const stats = data?.stats;
+  const heatmap = data?.heatmap;
+  const ladder = data?.ladder;
+
+  const chartData = (data?.series || []).map((r: any) => ({
+    ts: formatLocalShortDateTime(r.fetched_at),
+    min: r.min_unit,
+    p10: r.p10_unit,
+    p25: r.p25_unit || r.p10_unit,
+    median: r.median_unit,
+    qty: r.total_qty,
+  }));
+
+  const allCellPrices: number[] = [];
+  if (heatmap?.matrix) {
+    for (const row of heatmap.matrix) {
+      for (const cell of row.cells) {
+        if (cell.median_min > 0) allCellPrices.push(cell.median_min);
+      }
+    }
+  }
+  const hmMin = allCellPrices.length ? Math.min(...allCellPrices) : 0;
+  const hmMax = allCellPrices.length ? Math.max(...allCellPrices) : 1;
+
+  const cellColor = (val: number) => {
+    if (!val) return "bg-[#12151e] text-slate-600";
+    const ratio = (val - hmMin) / Math.max(1, hmMax - hmMin);
+    if (ratio <= 0.25) return "bg-emerald-500/25 text-emerald-300 border-emerald-500/30";
+    if (ratio <= 0.55) return "bg-sky-500/15 text-sky-300 border-sky-500/20";
+    if (ratio <= 0.8) return "bg-amber-500/20 text-amber-300 border-amber-500/30";
+    return "bg-rose-500/25 text-rose-300 border-rose-500/30";
+  };
+
+  const toggleWatchlist = async () => {
+    if (!data) return;
+    if (data.in_watchlist) {
+      await api.removeWatchlist(data.item_id);
+    } else {
+      await api.upsertWatchlist({
+        item_id: data.item_id,
+        target_buy: stats?.min_p05 || null,
+        target_sell: stats?.p75_hist || null,
+      });
+    }
+    await load(itemId, limit, qty, Number(buyPriceInput) || undefined);
+    onChanged();
+  };
+
+  const mute72h = async () => {
+    if (!data) return;
+    await api.muteItem({
+      item_id: data.item_id,
+      reason: "Muted 72h from Inspector",
+      event_tag: "manual",
+      hours: 72,
+    });
+    await load(itemId, limit, qty, Number(buyPriceInput) || undefined);
+    onChanged();
+  };
+
+  const copyName = () => {
+    if (!data?.name) return;
+    navigator.clipboard.writeText(data.name);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  const recalcLadder = () => {
+    if (!itemId) return;
+    load(itemId, limit, qty, Number(buyPriceInput) || undefined);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm">
+      <div className="flex h-full w-full max-w-4xl flex-col border-l border-[#23293a] bg-[#0e1118] shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[#23293a] px-6 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <h2 className="truncate text-lg font-semibold text-white">
+              {data?.name || `Item #${itemId}`}
+            </h2>
+            <span className="rounded bg-[#1a1f2e] px-2 py-0.5 font-mono text-xs text-slate-400">
+              #{itemId}
+            </span>
+            {data?.is_1c_deposit && (
+              <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 border border-emerald-500/30">
+                1c Deposit
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={copyName}
+              className="flex items-center gap-1.5 rounded-lg border border-[#262d40] bg-[#161a26] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-[#1e2436]"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button
+              onClick={toggleWatchlist}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                data?.in_watchlist
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "border-[#262d40] bg-[#161a26] text-slate-300 hover:bg-[#1e2436]"
+              }`}
+            >
+              <Star className="h-3.5 w-3.5" fill={data?.in_watchlist ? "currentColor" : "none"} />
+              {data?.in_watchlist ? "Trading" : "Track"}
+            </button>
+            <button
+              onClick={mute72h}
+              className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
+              title="Mute for 72h in Event Guard"
+            >
+              <Ban className="h-3.5 w-3.5" />
+              Mute 72h
+            </button>
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-[#1a1f2e] hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {loading && !data ? (
+            <div className="py-20 text-center text-sm text-slate-400">Loading item analytics...</div>
+          ) : stats ? (
+            <>
+              {/* Troll-filtered KPI Strip */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                {[
+                  { label: "Current Min", val: formatCopper(stats.current_min), sub: `q=${stats.current_qty_at_min}` },
+                  { label: "Min (p05)", val: formatCopper(stats.min_p05), sub: "Troll-filtered", accent: "text-emerald-300" },
+                  { label: "Median", val: formatCopper(stats.median_hist), sub: `ROI ${stats.roi_to_med_pct}%`, accent: "text-indigo-300" },
+                  { label: "Max (p95)", val: formatCopper(stats.max_p95), sub: `Swing ${stats.swing_pct}%`, accent: "text-amber-300" },
+                  { label: "Real Sale Cap", val: formatCopper(stats.max_real_sale), sub: "Vol-verified", accent: "text-rose-300" },
+                  { label: "Turnover", val: formatVol(stats.est_daily_vol), sub: `Now ${stats.current_qty}` },
+                ].map((k) => (
+                  <div
+                    key={k.label}
+                    className="rounded-xl border border-[#23293a] bg-[#131722] p-3"
+                  >
+                    <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                      {k.label}
+                    </div>
+                    <div className={`mt-1 font-mono text-base font-semibold ${k.accent || "text-white"}`}>
+                      {k.val}
+                    </div>
+                    <div className="text-[11px] text-slate-500">{k.sub}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Price & Supply Charts */}
+              <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-medium text-white">
+                    <TrendingUp className="h-4 w-4 text-indigo-400" />
+                    Price Curve (Min / P10 / P25 / Median) & Supply
+                  </div>
+                  <div className="flex gap-1 rounded-lg bg-[#0b0d12] p-1 text-xs">
+                    {[
+                      { label: "24h", val: 24 },
+                      { label: "72h", val: 72 },
+                      { label: "7d", val: 168 },
+                      { label: "All", val: 336 },
+                    ].map((tf) => (
+                      <button
+                        key={tf.val}
+                        onClick={() => setLimit(tf.val)}
+                        className={`rounded px-2.5 py-1 font-medium ${
+                          limit === tf.val
+                            ? "bg-indigo-500/25 text-indigo-300"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {tf.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={chartData}>
+                      <CartesianGrid stroke="#1e2436" strokeDasharray="3 3" />
+                      <XAxis dataKey="ts" tick={{ fill: "#64748b", fontSize: 10 }} minTickGap={30} />
+                      <YAxis
+                        tick={{ fill: "#64748b", fontSize: 10 }}
+                        tickFormatter={(v) => formatCopper(v)}
+                        width={62}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#0e1118",
+                          borderColor: "#262d40",
+                          borderRadius: 8,
+                          fontSize: 12,
+                        }}
+                        formatter={(val: any) => formatCopper(Number(val))}
+                      />
+                      <Line type="monotone" dataKey="min" name="Min" stroke="#34d399" strokeWidth={2} dot={false} />
+                      <Line type="monotone" dataKey="p10" name="P10" stroke="#60a5fa" strokeWidth={1.5} dot={false} />
+                      <Line type="monotone" dataKey="p25" name="P25" stroke="#a78bfa" strokeWidth={1.5} dot={false} />
+                      <Line type="monotone" dataKey="median" name="Median" stroke="#f59e0b" strokeWidth={1.2} strokeDasharray="4 4" dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="mt-2 h-24 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <XAxis dataKey="ts" hide />
+                      <YAxis tick={{ fill: "#64748b", fontSize: 10 }} width={62} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#0e1118",
+                          borderColor: "#262d40",
+                          borderRadius: 8,
+                          fontSize: 12,
+                        }}
+                      />
+                      <Bar dataKey="qty" name="Total Qty" fill="#3b82f6" fillOpacity={0.35} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Intraday x Weekday Heatmap (UTC+2) */}
+              <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-medium text-white">
+                    <Clock className="h-4 w-4 text-emerald-400" />
+                    Buy / Sell Windows Heatmap (Local UTC+2)
+                  </div>
+                  <div className="flex gap-2 text-xs">
+                    {heatmap?.best_buy_window && (
+                      <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300">
+                        Best Buy: <strong>{heatmap.best_buy_window.window}</strong> (
+                        {formatCopper(heatmap.best_buy_window.median_min)})
+                      </span>
+                    )}
+                    {heatmap?.best_sell_window && (
+                      <span className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-300">
+                        Best Sell: <strong>{heatmap.best_sell_window.window}</strong> (
+                        {formatCopper(heatmap.best_sell_window.median_min)})
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full border-separate border-spacing-1 text-center font-mono text-xs">
+                    <thead>
+                      <tr className="text-[11px] text-slate-400">
+                        <th className="w-12 text-left">Day</th>
+                        {["00-03", "04-07", "08-11", "12-15", "16-19", "20-23"].map((b) => (
+                          <th key={b} className="py-1 font-normal">
+                            {b}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(heatmap?.matrix || []).map((row: any) => (
+                        <tr key={row.weekday}>
+                          <td className="text-left font-sans text-xs font-medium text-slate-400">
+                            {row.weekday}
+                          </td>
+                          {row.cells.map((cell: any) => (
+                            <td
+                              key={cell.block}
+                              className={`rounded border px-2 py-1.5 ${cellColor(cell.median_min)}`}
+                              title={`${row.weekday} ${cell.block} (${cell.samples} snaps)`}
+                            >
+                              {cell.median_min ? formatCopper(cell.median_min) : "—"}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Deterministic Auto-Ladder Calculator (No AI) */}
+              {ladder && (
+                <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-sm font-medium text-white">
+                      <Calculator className="h-4 w-4 text-amber-400" />
+                      Auto-Ladder Calculator (Deterministic Quant)
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <label className="text-slate-400">Qty</label>
+                      <input
+                        type="number"
+                        value={qty}
+                        onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-20 rounded border border-[#262d40] bg-[#0b0d12] px-2 py-1 font-mono text-white"
+                      />
+                      <label className="text-slate-400">Buy (copper)</label>
+                      <input
+                        type="number"
+                        value={buyPriceInput}
+                        onChange={(e) => setBuyPriceInput(e.target.value)}
+                        className="w-24 rounded border border-[#262d40] bg-[#0b0d12] px-2 py-1 font-mono text-white"
+                      />
+                      <button
+                        onClick={recalcLadder}
+                        className="rounded bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                      >
+                        Recalc
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3 mb-3 text-xs">
+                    <div className="rounded-lg bg-[#0e1118] p-2.5 border border-[#1f2536]">
+                      <div className="text-slate-400">Total Cost</div>
+                      <div className="font-mono text-sm font-semibold text-white">
+                        {formatCopper(ladder.total_cost)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-[#0e1118] p-2.5 border border-[#1f2536]">
+                      <div className="text-slate-400">Expected Net Profit</div>
+                      <div className="font-mono text-sm font-semibold text-emerald-300">
+                        +{formatCopper(ladder.total_net_profit)} ({ladder.total_roi_pct}%)
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-[#0e1118] p-2.5 border border-[#1f2536]">
+                      <div className="text-slate-400">Recommended Duration</div>
+                      <div className="font-mono text-sm font-semibold text-amber-300">
+                        {ladder.recommended_duration_hours}h{" "}
+                        <span className="text-[11px] text-slate-400">
+                          (dep {formatCopper(ladder.recommended_duration_hours === 24 ? ladder.deposit_24h_total : ladder.deposit_8h_total)})
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#23293a] text-slate-400">
+                      <tr>
+                        <th className="py-1.5">Tier</th>
+                        <th className="py-1.5 text-right">Qty</th>
+                        <th className="py-1.5 text-right">List Price</th>
+                        <th className="py-1.5 text-right">Net Revenue</th>
+                        <th className="py-1.5 text-right">Net Profit / ROI</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1d2333] font-mono">
+                      {ladder.tiers.map((t: any) => (
+                        <tr key={t.label}>
+                          <td className="py-2 font-sans text-slate-200 flex items-center gap-1.5">
+                            <Layers className="h-3.5 w-3.5 text-indigo-400" />
+                            {t.label}
+                          </td>
+                          <td className="py-2 text-right text-slate-300">{t.qty}</td>
+                          <td className="py-2 text-right text-white font-semibold">
+                            {formatCopper(t.unit_price)}
+                          </td>
+                          <td className="py-2 text-right text-slate-300">
+                            {formatCopper(t.net_revenue)}
+                          </td>
+                          <td className="py-2 text-right text-emerald-300">
+                            +{formatCopper(t.net_profit)} ({t.roi_pct}%)
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+};
