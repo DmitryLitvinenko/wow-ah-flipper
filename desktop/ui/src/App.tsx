@@ -1,13 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   Calendar,
   Check,
   Coins,
   Power,
   RefreshCw,
   Sparkles,
-  Terminal,
 } from "lucide-react";
 import { api } from "./api";
 import { formatCopper, formatLocalTime, formatVol } from "./format";
@@ -15,7 +13,7 @@ import { dict, Lang } from "./i18n";
 import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
 
-type Tab = "scanner" | "swings" | "console";
+type Tab = "scanner" | "swings";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -185,12 +183,6 @@ export default function App() {
           {[
             { id: "scanner", label: t.navScanner, icon: Sparkles, count: scanner?.opportunities?.length },
             { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
-            {
-              id: "console",
-              label: t.navConsole,
-              icon: Terminal,
-              dot: watchOn,
-            },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -208,17 +200,11 @@ export default function App() {
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </span>
-                {item.dot !== undefined ? (
-                  <span
-                    className={`h-2.5 w-2.5 rounded-full ${
-                      item.dot ? "bg-emerald-400 shadow-[0_0_8px_#34d399]" : "bg-slate-600"
-                    }`}
-                  />
-                ) : item.count !== undefined ? (
+                {item.count !== undefined && (
                   <span className="rounded-md bg-[#1a2030] px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
                     {item.count}
                   </span>
-                ) : null}
+                )}
               </button>
             );
           })}
@@ -617,62 +603,6 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 3: CONSOLE & LOGS */}
-          {tab === "console" && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-5">
-                <div className="flex items-center gap-3">
-                  <Activity
-                    className={`h-5 w-5 ${watchOn ? "text-emerald-400" : "text-slate-500"}`}
-                  />
-                  <div>
-                    <div className="text-sm font-semibold text-white flex items-center gap-2">
-                      <span>
-                        {t.consoleTitle}{" "}
-                        {watchOn ? (
-                          <span className="text-emerald-400">{t.consoleRunning}</span>
-                        ) : (
-                          <span className="text-amber-300">{t.consoleStopped}</span>
-                        )}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-xs text-slate-400">{t.consoleExplain}</div>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={handleToggleConsole}
-                    disabled={togglingWatch}
-                    className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold border transition disabled:opacity-60 ${
-                      watchOn
-                        ? "border-emerald-400 bg-emerald-500 text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.45)] hover:bg-emerald-400"
-                        : "border-[#262d40] bg-[#171c2b] text-slate-200 hover:bg-[#1f263a]"
-                    }`}
-                  >
-                    <Power className="h-4 w-4" />
-                    {watchOn ? t.stopConsole : t.launchConsole}
-                  </button>
-                  <button
-                    onClick={handleCollectNow}
-                    disabled={collecting}
-                    className="flex items-center gap-2 rounded-xl border border-[#262d40] bg-[#171c2b] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[#1f263a]"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${collecting ? "animate-spin" : ""}`} />
-                    {t.collectOnceBtn}
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-[#1f2536] bg-[#090b10] p-4 font-mono text-xs text-slate-300">
-                <div className="mb-2 text-[11px] uppercase tracking-wider text-slate-500">
-                  data/watch.log (last 40 lines)
-                </div>
-                <pre className="max-h-[480px] overflow-y-auto whitespace-pre-wrap leading-relaxed">
-                  {(status?.watch_log_tail || []).join("\n") || "Log file is empty."}
-                </pre>
-              </div>
-            </div>
-          )}
         </main>
       </div>
 

@@ -352,14 +352,16 @@ class FlipperService:
     return {"count": len(items), "items": items, "presets": EVENT_PRESETS}
 
   def launch_watch_console(self, minute: int = 4) -> dict[str, Any]:
-    """Open macOS Terminal.app running the foreground cli.py watch loop."""
+    """Open macOS Terminal.app running the foreground cli.py watch loop (no AppleScript perms needed)."""
     if self.get_status().get("watch_running"):
       return {"ok": True, "already_running": True, "message": "cli.py watch is already running"}
     cmd = f"cd '{ROOT_DIR}' && python3 cli.py watch --analyze --minute {int(minute)}"
-    escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
-    applescript = f'tell application "Terminal"\nactivate\ndo script "{escaped}"\nend tell'
+    runner = ROOT_DIR / "data" / "run_watch.command"
+    runner.parent.mkdir(parents=True, exist_ok=True)
+    runner.write_text(f"#!/usr/bin/env bash\n{cmd}\n", encoding="utf-8")
+    runner.chmod(0o755)
     try:
-      subprocess.run(["osascript", "-e", applescript], check=True, capture_output=True, text=True, timeout=5)
+      subprocess.run(["open", "-a", "Terminal", str(runner)], check=True, capture_output=True, text=True, timeout=5)
       self._append_watch_log(f"[Desktop] Watch console STARTED (minute :{int(minute):02d})")
       return {"ok": True, "command": cmd, "message": "Launched Terminal.app with cli.py watch"}
     except Exception as exc:
