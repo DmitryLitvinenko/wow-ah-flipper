@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Ban, Calculator, Clock, Copy, Layers, Star, TrendingUp, X } from "lucide-react";
+import { Calculator, Clock, Copy, Layers, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
 import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
 import { dict, Lang } from "../i18n";
@@ -90,33 +90,6 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
     return "bg-rose-500/25 text-rose-300 border-rose-500/30";
   };
 
-  const toggleWatchlist = async () => {
-    if (!data) return;
-    if (data.in_watchlist) {
-      await api.removeWatchlist(data.item_id);
-    } else {
-      await api.upsertWatchlist({
-        item_id: data.item_id,
-        target_buy: stats?.min_p05 || null,
-        target_sell: stats?.p75_hist || null,
-      });
-    }
-    await load(itemId, limit, qty, Number(buyPriceInput) || undefined);
-    onChanged();
-  };
-
-  const mute72h = async () => {
-    if (!data) return;
-    await api.muteItem({
-      item_id: data.item_id,
-      reason: "Muted 72h from Inspector",
-      event_tag: "manual",
-      hours: 72,
-    });
-    await load(itemId, limit, qty, Number(buyPriceInput) || undefined);
-    onChanged();
-  };
-
   const copyName = () => {
     if (!data?.name) return;
     navigator.clipboard.writeText(data.name);
@@ -153,24 +126,6 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
             >
               <Copy className="h-3.5 w-3.5" />
               {copied ? t.inspCopied : t.inspCopy}
-            </button>
-            <button
-              onClick={toggleWatchlist}
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-                data?.in_watchlist
-                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                  : "border-[#262d40] bg-[#161a26] text-slate-300 hover:bg-[#1e2436]"
-              }`}
-            >
-              <Star className="h-3.5 w-3.5" fill={data?.in_watchlist ? "currentColor" : "none"} />
-              {data?.in_watchlist ? t.inspTracking : t.inspTrack}
-            </button>
-            <button
-              onClick={mute72h}
-              className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
-            >
-              <Ban className="h-3.5 w-3.5" />
-              {t.mute72h}
             </button>
             <button
               onClick={onClose}

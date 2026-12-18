@@ -151,8 +151,22 @@ class FlipperService:
       **meta,
     }
 
+  def _append_watch_log(self, message: str) -> None:
+    """Append a timestamped 24h line to data/watch.log so UI Console & Logs shows all activity."""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    WATCH_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+      with open(WATCH_LOG_PATH, "a", encoding="utf-8") as fh:
+        fh.write(f"[{ts}] {message}\n")
+    except OSError:
+      pass
+
   def set_auto_watch(self, enabled: bool) -> dict[str, Any]:
+    prev = self.auto_watch_enabled
     self.auto_watch_enabled = bool(enabled)
+    if self.auto_watch_enabled != prev:
+      state = "ENABLED (hourly at :04)" if self.auto_watch_enabled else "DISABLED"
+      self._append_watch_log(f"[Desktop Auto-Collect] {state}")
     if self.auto_watch_enabled and (self._auto_watch_thread is None or not self._auto_watch_thread.is_alive()):
       self._auto_watch_thread = threading.Thread(target=self._auto_watch_loop, daemon=True)
       self._auto_watch_thread.start()
@@ -164,7 +178,12 @@ class FlipperService:
       now = datetime.now()
       if now.minute >= 4 and now.hour != last_hour:
         last_hour = now.hour
-        self.trigger_collect_now()
+        self._append_watch_log("[Desktop Auto-Collect] Running hourly Blizzard API collect...")
+        res = self.trigger_collect_now(source="Auto-Collect")
+        if res.get("ok"):
+          self._append_watch_log("[Desktop Auto-Collect] Collect finished OK.")
+        else:
+          self._append_watch_log(f"[Desktop Auto-Collect] Collect skipped/error: {res.get('error') or 'non-zero'}")
       time.sleep(20)
 
   def get_scanner(
@@ -371,7 +390,7 @@ class FlipperService:
     except Exception as exc:
       return {"ok": False, "command": cmd, "error": str(exc)}
 
-  def trigger_collect_now(self) -> dict[str, Any]:
+  def trigger_collect_now(self, source: str = "Manual") -> dict[str, Any]:
     """Run one-shot cli.py collect with file lock to avoid clashing with watch."""
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(LOCK_PATH, "w", encoding="utf-8") as lock_file:
@@ -380,6 +399,8 @@ class FlipperService:
       except BlockingIOError:
         return {"ok": False, "error": "Another collect process is already running."}
       try:
+        if source == "Manual":
+          self._append_watch_log("[Desktop Collect Now] Running one-shot collect...")
         proc = subprocess.run(
           [sys.executable, str(ROOT_DIR / "cli.py"), "collect"],
           cwd=str(ROOT_DIR),
@@ -387,6 +408,9 @@ class FlipperService:
           text=True,
           timeout=60,
         )
+        if source == "Manual":
+          summary = (proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "done")
+          self._append_watch_log(f"[Desktop Collect Now] {summary}")
         return {
           "ok": proc.returncode == 0,
           "stdout": proc.stdout[-1000:],
