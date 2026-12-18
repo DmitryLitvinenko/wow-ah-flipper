@@ -3,19 +3,23 @@ import {
   Calendar,
   Check,
   Coins,
+  Plus,
   Power,
   PowerOff,
   RefreshCw,
   RotateCw,
+  Search,
   Sparkles,
+  Star,
 } from "lucide-react";
 import { api } from "./api";
-import { formatCopper, formatLocalTime, formatVol } from "./format";
+import { formatLocalTime } from "./format";
 import { dict, Lang } from "./i18n";
 import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
+import { MarketTable } from "./components/MarketTable";
 
-type Tab = "scanner" | "swings";
+type Tab = "scanner" | "swings" | "favorites";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -37,6 +41,7 @@ export default function App() {
   const [status, setStatus] = useState<any>(null);
   const [scanner, setScanner] = useState<any>(null);
   const [swings, setSwings] = useState<any>(null);
+  const [favorites, setFavorites] = useState<any>(null);
 
   const [budget, setBudget] = useState<number>(83);
   const [minRoi, setMinRoi] = useState<number>(12);
@@ -44,9 +49,13 @@ export default function App() {
   const [swingOnlyDips, setSwingOnlyDips] = useState<boolean>(false);
   const [sinceIndex, setSinceIndex] = useState<number>(0);
 
+  const [favQuery, setFavQuery] = useState("");
+  const [favSearchResults, setFavSearchResults] = useState<any[]>([]);
+
   const [inspectItemId, setInspectItemId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
+  const [togglingWatch, setTogglingWatch] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [appState, setAppState] = useState<"running" | "restarting" | "stopped">("running");
   const reqSeqRef = useRef(0);
@@ -65,15 +74,17 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     const seq = ++reqSeqRef.current;
     try {
-      const [st, sc, sw] = await Promise.all([
+      const [st, sc, sw, fav] = await Promise.all([
         api.getStatus(),
         api.getScanner(budget, minRoi, lang, sinceDate),
         api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate),
+        api.getWatchlist(lang, sinceDate),
       ]);
       if (seq !== reqSeqRef.current) return;
       setStatus(st);
       setScanner(sc);
       setSwings(sw);
+      setFavorites(fav);
     } catch (err: any) {
       if (seq !== reqSeqRef.current) return;
       if (appState === "running") {
@@ -113,6 +124,27 @@ export default function App() {
     return () => es.close();
   }, []);
 
+  // Favorites live search
+  useEffect(() => {
+    if (!favQuery.trim()) {
+      setFavSearchResults([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.searchItems(favQuery, lang);
+        if (active) setFavSearchResults(res.items || []);
+      } catch {
+        if (active) setFavSearchResults([]);
+      }
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [favQuery, lang]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setInspectItemId(null);
@@ -121,25 +153,32 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const [togglingWatch, setTogglingWatch] = useState(false);
+  const favoriteIds = useMemo(
+    () => new Set<number>((favorites?.items || []).map((x: any) => Number(x.item_id))),
+    [favorites?.items]
+  );
+
+  const handleToggleFavorite = async (itemId: number) => {
+    if (favoriteIds.has(itemId)) {
+      await api.removeWatchlist(itemId);
+      notify(t.favoritesRemoved);
+    } else {
+      await api.upsertWatchlist({ item_id: itemId });
+      notify(t.favoritesAdded);
+    }
+    const freshFav = await api.getWatchlist(lang, sinceDate);
+    setFavorites(freshFav);
+  };
 
   const handleToggleConsole = async () => {
     setTogglingWatch(true);
     try {
       if (status?.watch_running) {
         const res = await api.stopWatchConsole();
-        if (res.ok) {
-          notify(t.launchConsole);
-        } else {
-          notify(`Stop failed: ${res.error}`);
-        }
+        notify(res.ok ? t.toastConsoleStopped : `Error: ${res.error}`);
       } else {
         const res = await api.launchWatchConsole(4);
-        if (res.ok) {
-          notify("Terminal: cli.py watch --analyze --minute 4");
-        } else {
-          notify(`Launch failed: ${res.error}`);
-        }
+        notify(res.ok ? t.toastConsoleStarted : `Error: ${res.error}`);
       }
       setTimeout(async () => {
         try {
@@ -150,7 +189,7 @@ export default function App() {
         }
       }, 1200);
     } catch (err: any) {
-      notify(`Console error: ${err.message}`);
+      notify(`Error: ${err.message}`);
       setTogglingWatch(false);
     }
   };
@@ -160,13 +199,13 @@ export default function App() {
     try {
       const res = await api.collectNow();
       if (res.ok) {
-        notify("Snapshot collected!");
+        notify(t.toastCollected);
         await refreshAll();
       } else {
         notify(res.error || "Collect error");
       }
     } catch (err: any) {
-      notify(`Collect failed: ${err.message}`);
+      notify(`Error: ${err.message}`);
     } finally {
       setCollecting(false);
     }
@@ -177,7 +216,7 @@ export default function App() {
     try {
       await api.restartApp();
     } catch {
-      // Expected as server closes
+      // Expected during in-place execv restart
     }
     const start = Date.now();
     const poll = setInterval(async () => {
@@ -195,7 +234,7 @@ export default function App() {
       } catch {
         // Wait for server to come back up
       }
-    }, 500);
+    }, 400);
   };
 
   const handleShutdownApp = async () => {
@@ -237,7 +276,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0b0d12] text-slate-100">
-      {/* Minimalist Antigravity Sidebar (3 core tabs) */}
+      {/* Sidebar: 3 Unified Tabs */}
       <aside className="flex w-60 shrink-0 flex-col border-r border-[#1f2536] bg-[#0e1118]">
         <div className="flex items-center gap-2.5 border-b border-[#1f2536] px-4 py-4">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-500 font-bold text-white shadow-lg shadow-indigo-500/20">
@@ -246,7 +285,7 @@ export default function App() {
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">{t.appTitle}</div>
             <div className="font-mono text-[10px] text-slate-400">
-              v{status?.version || "2.0.0"} · EU #{status?.house_id || 113}
+              v{status?.version || "2.1.0"} · EU #{status?.house_id || 113}
             </div>
           </div>
         </div>
@@ -255,6 +294,7 @@ export default function App() {
           {[
             { id: "scanner", label: t.navScanner, icon: Sparkles, count: filteredOpps.length },
             { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
+            { id: "favorites", label: t.navFavorites, icon: Star, count: favorites?.count },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -324,7 +364,7 @@ export default function App() {
       <div className="flex flex-1 flex-col overflow-hidden">
         {/* Top Command Bar */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1f2536] bg-[#0e1118]/90 px-5 py-3 backdrop-blur">
-          {/* Date Range Slider (History From) */}
+          {/* Date Range Slider */}
           <div className="flex items-center gap-2 rounded-xl border border-[#242b3d] bg-[#131722] px-3 py-1.5 text-xs">
             <Calendar className="h-3.5 w-3.5 text-indigo-400" />
             <span className="text-slate-400 flex items-center">
@@ -360,7 +400,7 @@ export default function App() {
               ))}
             </div>
 
-            {/* Single Start/Stop Watch Console Toggle Button */}
+            {/* Single Start/Stop Watch Console Toggle */}
             <button
               onClick={handleToggleConsole}
               disabled={togglingWatch}
@@ -413,147 +453,50 @@ export default function App() {
         <main className="flex-1 overflow-y-auto p-6">
           {/* TAB 1: BUY SCANNER */}
           {tab === "scanner" && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center gap-6 rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
-                <div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                    {t.budgetLabel}: <strong className="text-white">{budget}g</strong> ·{" "}
-                    {t.maxPerItem} = {Math.round(budget * 0.2)}g
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
+                <div className="flex flex-wrap items-center gap-6">
+                  <div>
+                    <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                      {t.budgetLabel}: <strong className="text-white">{budget}g</strong> ·{" "}
+                      {t.maxPerItem} = {Math.round(budget * 0.2)}g
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={300}
+                      step={5}
+                      value={budget}
+                      onChange={(e) => setBudget(Number(e.target.value))}
+                      className="mt-1.5 w-52 accent-indigo-500"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={10}
-                    max={300}
-                    step={5}
-                    value={budget}
-                    onChange={(e) => setBudget(Number(e.target.value))}
-                    className="mt-1.5 w-52 accent-indigo-500"
-                  />
-                </div>
-                <div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                    {t.minRoiLabel}: <strong className="text-emerald-300">{minRoi}%</strong>
+                  <div>
+                    <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                      {t.minRoiLabel}: <strong className="text-emerald-300">{minRoi}%</strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={8}
+                      max={50}
+                      step={2}
+                      value={minRoi}
+                      onChange={(e) => setMinRoi(Number(e.target.value))}
+                      className="mt-1.5 w-36 accent-emerald-500"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={8}
-                    max={50}
-                    step={2}
-                    value={minRoi}
-                    onChange={(e) => setMinRoi(Number(e.target.value))}
-                    className="mt-1.5 w-36 accent-emerald-500"
-                  />
                 </div>
+                <span className="text-xs text-slate-400">{t.clickRowHint}</span>
               </div>
 
-              <section className="rounded-2xl border border-[#1f2536] bg-[#111520] overflow-hidden">
-                <div className="flex items-center justify-between border-b border-[#1f2536] px-5 py-3.5">
-                  <h2 className="text-sm font-semibold text-white">
-                    {t.buySignalsTitle} ({filteredOpps.length})
-                  </h2>
-                  <span className="text-xs text-slate-400">{t.clickRowHint}</span>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-[#1f2536] bg-[#0e1118] text-[11px] uppercase text-slate-400">
-                      <tr>
-                        <th className="px-4 py-3">{t.colItem}</th>
-                        <th className="px-3 py-3">
-                          {t.colStrategy}
-                          <InfoTip text={t.tipStrategy} />
-                        </th>
-                        <th className="px-3 py-3 text-right">
-                          {t.colBuy}
-                          <InfoTip text={t.tipBuy} />
-                        </th>
-                        <th className="px-3 py-3 text-right">
-                          {t.colTarget}
-                          <InfoTip text={t.tipTarget} />
-                        </th>
-                        <th className="px-3 py-3 text-right">
-                          {t.colWall}
-                          <InfoTip text={t.tipWall} />
-                        </th>
-                        <th className="px-3 py-3 text-right">
-                          {t.colRoi}
-                          <InfoTip text={t.tipRoi} />
-                        </th>
-                        <th className="px-3 py-3 text-right">
-                          {t.colVol}
-                          <InfoTip text={t.tipVol} />
-                        </th>
-                        <th className="px-4 py-3 text-right">{t.colRecQty}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1a2030]">
-                      {filteredOpps.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                            {t.noSignals}
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredOpps.map((op: any) => (
-                          <tr
-                            key={op.item_id}
-                            onClick={() => setInspectItemId(op.item_id)}
-                            className="cursor-pointer hover:bg-[#171c2b] transition"
-                          >
-                            <td className="px-4 py-3 font-medium text-white">
-                              <div className="flex items-center gap-1.5">
-                                {op.localized_name || `Item #${op.item_id}`}
-                                {(!op.vendor_price || op.vendor_price === 0) && (
-                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                                    1c
-                                  </span>
-                                )}
-                              </div>
-                              <div className="font-mono text-[10px] text-slate-500">
-                                #{op.item_id} · q={op.qty_at_min}
-                              </div>
-                            </td>
-                            <td className="px-3 py-3">
-                              <span
-                                className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                                  op.confidence === "HIGH"
-                                    ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                                    : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                                }`}
-                              >
-                                {op.confidence}
-                              </span>
-                              <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                                {op.flip_type} ({Number(op.mad_z || 0).toFixed(1)})
-                              </div>
-                            </td>
-                            <td className="px-3 py-3 text-right font-mono text-emerald-300">
-                              {formatCopper(op.buy_unit)}
-                            </td>
-                            <td className="px-3 py-3 text-right font-mono text-white">
-                              {formatCopper(op.target_sell_unit)}
-                            </td>
-                            <td className="px-3 py-3 text-right font-mono text-slate-300">
-                              <div>{formatCopper(op.wall_cost)}</div>
-                              <div className="text-[10px] text-slate-500">
-                                {op.wall_qty} · ~{Number(op.wall_hours || 0).toFixed(1)}h
-                              </div>
-                            </td>
-                            <td className="px-3 py-3 text-right font-mono font-semibold text-emerald-400">
-                              +{Number(op.roi_pct || 0).toFixed(1)}%
-                            </td>
-                            <td className="px-3 py-3 text-right font-mono text-slate-300">
-                              {formatVol(op.est_daily_vol)}
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono text-slate-200">
-                              {op.recommended_qty} ({formatCopper(op.total_cost)})
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+              <MarketTable
+                rows={filteredOpps}
+                lang={lang}
+                emptyText={t.noSignals}
+                favoriteIds={favoriteIds}
+                onSelectItem={setInspectItemId}
+                onToggleFavorite={handleToggleFavorite}
+              />
             </div>
           )}
 
@@ -590,109 +533,106 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-[#1f2536] bg-[#111520] overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[#1f2536] bg-[#0e1118] text-[11px] uppercase text-slate-400">
-                    <tr>
-                      <th className="px-4 py-3">{t.colItem}</th>
-                      <th className="px-3 py-3 text-right">{t.colNowMin}</th>
-                      <th className="px-3 py-3 text-right">
-                        {t.colMinP05}
-                        <InfoTip text={t.tipMinP05} />
-                      </th>
-                      <th className="px-3 py-3 text-right">
-                        {t.colMedian}
-                        <InfoTip text={t.tipMedian} />
-                      </th>
-                      <th className="px-3 py-3 text-right">
-                        {t.colMaxP95}
-                        <InfoTip text={t.tipMaxP95} />
-                      </th>
-                      <th className="px-3 py-3 w-44">
-                        {t.colBandPos}
-                        <InfoTip text={t.tipBandPos} />
-                      </th>
-                      <th className="px-3 py-3 text-right">{t.colRoiMed}</th>
-                      <th className="px-4 py-3 text-right">{t.colVol}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1a2030]">
-                    {(swings?.items || []).map((item: any) => (
-                      <tr
-                        key={item.item_id}
-                        onClick={() => setInspectItemId(item.item_id)}
-                        className="cursor-pointer hover:bg-[#171c2b]"
-                      >
-                        <td className="px-4 py-3 font-medium text-white">
-                          <div>{item.name}</div>
-                          <div className="font-mono text-[10px] text-slate-500">
-                            ≤ {formatCopper(item.buy_ceiling)} · q={item.current_qty_at_min}
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono font-semibold text-emerald-300">
-                          {formatCopper(item.current_min)}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-slate-300">
-                          {formatCopper(item.min_p05)}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-indigo-300">
-                          {formatCopper(item.median_hist)}
-                        </td>
-                        <td className="px-3 py-3 text-right font-mono text-amber-300">
-                          {formatCopper(item.max_p95)}
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="flex items-center justify-between text-[10px] mb-1">
-                            <span
-                              className={
-                                item.zone === "ACCUMULATE"
-                                  ? "text-emerald-300 font-semibold"
-                                  : item.zone === "SELL_ZONE"
-                                    ? "text-rose-300 font-semibold"
-                                    : "text-slate-400"
-                              }
-                            >
-                              {item.zone}
-                            </span>
-                            <span className="font-mono text-slate-400">
-                              {item.range_position_pct}%
-                            </span>
-                          </div>
-                          <div className="h-1.5 w-full rounded-full bg-[#1e2436] overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${
-                                item.zone === "ACCUMULATE"
-                                  ? "bg-emerald-400"
-                                  : item.zone === "SELL_ZONE"
-                                    ? "bg-rose-400"
-                                    : "bg-indigo-400"
-                              }`}
-                              style={{ width: `${Math.max(4, item.range_position_pct)}%` }}
-                            />
-                          </div>
-                        </td>
-                        <td
-                          className={`px-3 py-3 text-right font-mono font-semibold ${
-                            item.roi_to_med_pct >= 20
-                              ? "text-emerald-400"
-                              : item.roi_to_med_pct < 0
-                                ? "text-rose-400"
-                                : "text-slate-300"
-                          }`}
-                        >
-                          {item.roi_to_med_pct > 0 ? `+${item.roi_to_med_pct}%` : `${item.roi_to_med_pct}%`}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono text-slate-300">
-                          {formatVol(item.est_daily_vol)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <MarketTable
+                rows={swings?.items || []}
+                lang={lang}
+                emptyText={t.noSignals}
+                favoriteIds={favoriteIds}
+                onSelectItem={setInspectItemId}
+                onToggleFavorite={handleToggleFavorite}
+              />
             </div>
           )}
 
+          {/* TAB 3: FAVORITES WITH SEARCH */}
+          {tab === "favorites" && (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-[#1f2536] bg-[#111520] p-4 space-y-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    {t.favoritesTitle} ({favorites?.count || 0})
+                  </h2>
+                  <p className="text-xs text-slate-400">{t.favoritesSub}</p>
+                </div>
+
+                {/* Inline Search Box */}
+                <div className="relative">
+                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262d40] bg-[#0b0d12] px-3 py-2">
+                    <Search className="h-4 w-4 text-slate-400" />
+                    <input
+                      value={favQuery}
+                      onChange={(e) => setFavQuery(e.target.value)}
+                      placeholder={t.favoritesSearchPlaceholder}
+                      className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 outline-none"
+                    />
+                  </div>
+                  {favQuery.trim() && (
+                    <div className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-[#262d40] bg-[#0e1118] divide-y divide-[#1a2030]">
+                      {favSearchResults.length === 0 ? (
+                        <div className="p-3 text-center text-xs text-slate-500">
+                          {t.noSearchMatches}
+                        </div>
+                      ) : (
+                        favSearchResults.map((item) => {
+                          const isFav = favoriteIds.has(item.item_id);
+                          return (
+                            <div
+                              key={item.item_id}
+                              className="flex items-center justify-between px-3 py-2 text-xs hover:bg-[#171c2b]"
+                            >
+                              <button
+                                onClick={() => setInspectItemId(item.item_id)}
+                                className="flex items-center gap-2 text-left text-slate-100"
+                              >
+                                <span className="font-medium">{item.name}</span>
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  #{item.item_id}
+                                </span>
+                                {(!item.vendor_price || item.vendor_price === 0) && (
+                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                    {t.badge1c}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                onClick={() => handleToggleFavorite(item.item_id)}
+                                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium ${
+                                  isFav
+                                    ? "bg-amber-500/20 text-amber-300"
+                                    : "bg-indigo-600 text-white hover:bg-indigo-500"
+                                }`}
+                              >
+                                {isFav ? (
+                                  <>
+                                    <Star className="h-3 w-3" fill="currentColor" />
+                                    {t.inspInFav}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="h-3 w-3" />
+                                    {t.favoritesAdd}
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <MarketTable
+                rows={favorites?.items || []}
+                lang={lang}
+                emptyText={t.favoritesEmpty}
+                favoriteIds={favoriteIds}
+                onSelectItem={setInspectItemId}
+                onToggleFavorite={handleToggleFavorite}
+              />
+            </div>
+          )}
         </main>
       </div>
 
@@ -700,8 +640,9 @@ export default function App() {
         itemId={inspectItemId}
         lang={lang}
         since={sinceDate}
+        isFavorite={inspectItemId ? favoriteIds.has(inspectItemId) : false}
+        onToggleFavorite={handleToggleFavorite}
         onClose={() => setInspectItemId(null)}
-        onChanged={refreshAll}
       />
 
       {toast && (

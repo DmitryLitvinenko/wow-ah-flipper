@@ -195,6 +195,29 @@ class FlipperService:
     opps = attach_localization(opps, locales)
     peaks = attach_sell_peak_localization(peaks, locales)
 
+    # Enrich scanner rows with unified troll-filtered stats (p05/Med/p95 + band position)
+    unified_opps: list[dict[str, Any]] = []
+    for o in opps:
+      raw = asdict(o)
+      series = self.storage.get_item_series(
+        o.item_id, region, ruleset_id, house_id, limit=336, since_iso=since_iso
+      )
+      stats = compute_troll_filtered_stats(series)
+      unified_opps.append(
+        {
+          **raw,
+          "name": o.localized_name or f"Item #{o.item_id}",
+          "is_1c_deposit": not o.vendor_price or int(o.vendor_price) <= 0,
+          "current_min": o.buy_unit,
+          "target_price": o.target_sell_unit,
+          "min_p05": stats["min_p05"],
+          "median_hist": stats["median_hist"],
+          "max_p95": stats["max_p95"],
+          "range_position_pct": stats["range_position_pct"],
+          "zone": stats["zone"],
+        }
+      )
+
     auctionator_str = build_auctionator_import_string("AHFlipperV2", opps)
     return {
       "snapshot_id": snap_id,
@@ -204,7 +227,7 @@ class FlipperService:
       "fee_rate": fee_rate,
       "muted_count": len(muted_ids),
       "auctionator_string": auctionator_str,
-      "opportunities": [asdict(o) for o in opps],
+      "opportunities": unified_opps,
       "sell_peaks": [asdict(p) for p in peaks],
     }
 
@@ -235,6 +258,10 @@ class FlipperService:
         since_iso=since_iso,
         limit=150,
       )
+      for x in cached:
+        x["target_price"] = x["median_hist"]
+        x["roi_pct"] = x["roi_to_med_pct"]
+        x["qty_at_min"] = x["current_qty_at_min"]
       if lang == "en" and cached:
         # Opportunistically resolve English names for top 30 swings if missing
         top_ids = [int(x["item_id"]) for x in cached[:30]]
@@ -286,6 +313,9 @@ class FlipperService:
           "tag": e["tag"],
           "target_buy": target_buy,
           "target_sell": target_sell,
+          "target_price": int(target_sell) if target_sell else stats["median_hist"],
+          "roi_pct": stats["roi_to_med_pct"],
+          "qty_at_min": stats["current_qty_at_min"],
           "notes": e["notes"],
           "buy_hit": buy_hit,
           "sell_hit": sell_hit,
@@ -413,10 +443,14 @@ SERVICE = FlipperService()
 SERVER_INSTANCE: ThreadingHTTPServer | None = None
 SERVER_HOST = "127.0.0.1"
 SERVER_PORT = 8741
+RESTART_REQUESTED = False
 
 
-def schedule_app_shutdown(delay_sec: float = 0.25) -> None:
+def schedule_app_shutdown(delay_sec: float = 0.2) -> None:
   """Shut down only the desktop API server (never touches cli.py watch)."""
+  global RESTART_REQUESTED
+  RESTART_REQUESTED = False
+
   def _stop() -> None:
     time.sleep(delay_sec)
     if SERVER_INSTANCE is not None:
@@ -424,36 +458,26 @@ def schedule_app_shutdown(delay_sec: float = 0.25) -> None:
         SERVER_INSTANCE.shutdown()
       except Exception:
         pass
-    os._exit(0)
+    else:
+      os._exit(0)
 
   threading.Thread(target=_stop, daemon=True).start()
 
 
-def schedule_app_restart(delay_sec: float = 0.25) -> None:
-  """Restart only the desktop API server in a detached process (never touches cli.py watch)."""
-  def _restart() -> None:
+def schedule_app_restart(delay_sec: float = 0.2) -> None:
+  """Trigger clean in-place os.execv restart from main thread (same PID, never touches cli.py watch)."""
+  global RESTART_REQUESTED
+  RESTART_REQUESTED = True
+
+  def _stop_for_exec() -> None:
     time.sleep(delay_sec)
     if SERVER_INSTANCE is not None:
       try:
         SERVER_INSTANCE.shutdown()
-        SERVER_INSTANCE.server_close()
       except Exception:
         pass
-    cmd = (
-      f"sleep 0.4 && exec '{sys.executable}' '{Path(__file__).resolve()}' "
-      f"--host '{SERVER_HOST}' --port {int(SERVER_PORT)}"
-    )
-    subprocess.Popen(
-      ["/bin/sh", "-c", cmd],
-      cwd=str(ROOT_DIR),
-      start_new_session=True,
-      stdin=subprocess.DEVNULL,
-      stdout=subprocess.DEVNULL,
-      stderr=subprocess.DEVNULL,
-    )
-    os._exit(0)
 
-  threading.Thread(target=_restart, daemon=True).start()
+  threading.Thread(target=_stop_for_exec, daemon=True).start()
 
 
 class FlipperHTTPHandler(BaseHTTPRequestHandler):
@@ -723,9 +747,10 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
-  global SERVER_INSTANCE, SERVER_HOST, SERVER_PORT
+  global SERVER_INSTANCE, SERVER_HOST, SERVER_PORT, RESTART_REQUESTED
   SERVER_HOST = host
   SERVER_PORT = port
+  RESTART_REQUESTED = False
   server = ReusableThreadingHTTPServer((host, port), FlipperHTTPHandler)
   SERVER_INSTANCE = server
   print(f"AH Flipper Desktop API v{__version__} listening on http://{host}:{port}", flush=True)
@@ -735,6 +760,12 @@ def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
     pass
   finally:
     server.server_close()
+  if RESTART_REQUESTED:
+    print("Restarting AH Flipper Desktop API in-place...", flush=True)
+    os.execv(
+      sys.executable,
+      [sys.executable, str(Path(__file__).resolve()), "--host", host, "--port", str(port)],
+    )
 
 
 if __name__ == "__main__":

@@ -87,6 +87,9 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
       "est_daily_vol": 0,
       "roi_to_med_pct": 0.0,
       "roi_to_p75_pct": 0.0,
+      "wall_cost": 0,
+      "wall_qty": 0,
+      "wall_hours": 0.0,
     }
 
   latest = series[-1]
@@ -145,6 +148,11 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
   roi_to_med = ((med_hist * 0.95 - cur_min) / cur_min * 100.0) if cur_min > 0 else 0.0
   roi_to_p75 = ((p75_hist * 0.95 - cur_min) / cur_min * 100.0) if cur_min > 0 else 0.0
 
+  wall_qty = int(latest.get("reset_qty_to_p10") or 0) or cur_q_min
+  wall_cost = int(latest.get("reset_cost_to_p10") or 0) or (cur_q_min * cur_min)
+  hourly_vol = est_daily_vol / 24.0 if est_daily_vol > 0 else 0.0
+  wall_hours = round(wall_qty / hourly_vol, 1) if hourly_vol > 0 else 0.0
+
   return {
     "snapshots": len(series),
     "current_min": cur_min,
@@ -166,6 +174,9 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
     "est_daily_vol": est_daily_vol,
     "roi_to_med_pct": round(roi_to_med, 1),
     "roi_to_p75_pct": round(roi_to_p75, 1),
+    "wall_cost": wall_cost,
+    "wall_qty": wall_qty,
+    "wall_hours": wall_hours,
   }
 
 

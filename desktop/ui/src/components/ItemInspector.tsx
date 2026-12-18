@@ -10,21 +10,29 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Calculator, Clock, Copy, Layers, TrendingUp, X } from "lucide-react";
+import { Calculator, Clock, Copy, Layers, Star, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
 import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
-import { dict, Lang } from "../i18n";
+import { dict, Lang, WEEKDAYS_RU } from "../i18n";
 import { InfoTip } from "./InfoTip";
 
 interface Props {
   itemId: number | null;
   lang: Lang;
   since: string;
+  isFavorite: boolean;
+  onToggleFavorite: (itemId: number) => void;
   onClose: () => void;
-  onChanged: () => void;
 }
 
-export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, onChanged }) => {
+export const ItemInspector: React.FC<Props> = ({
+  itemId,
+  lang,
+  since,
+  isFavorite,
+  onToggleFavorite,
+  onClose,
+}) => {
   const t = dict[lang];
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -90,6 +98,12 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
     return "bg-rose-500/25 text-rose-300 border-rose-500/30";
   };
 
+  const tierName = (idx: number) => {
+    if (idx === 0) return t.inspTier1;
+    if (idx === 1) return t.inspTier2;
+    return t.inspTier3;
+  };
+
   const copyName = () => {
     if (!data?.name) return;
     navigator.clipboard.writeText(data.name);
@@ -108,18 +122,29 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
         <div className="flex items-center justify-between border-b border-[#23293a] px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
             <h2 className="truncate text-lg font-semibold text-white">
-              {data?.name || `Item #${itemId}`}
+              {data?.name || `#${itemId}`}
             </h2>
             <span className="rounded bg-[#1a1f2e] px-2 py-0.5 font-mono text-xs text-slate-400">
               #{itemId}
             </span>
             {data?.is_1c_deposit && (
               <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 border border-emerald-500/30">
-                1c Deposit
+                {t.badge1cFull}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => onToggleFavorite(itemId)}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                isFavorite
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "border-[#262d40] bg-[#161a26] text-slate-300 hover:bg-[#1e2436]"
+              }`}
+            >
+              <Star className="h-3.5 w-3.5" fill={isFavorite ? "currentColor" : "none"} />
+              {isFavorite ? t.inspInFav : t.inspAddFav}
+            </button>
             <button
               onClick={copyName}
               className="flex items-center gap-1.5 rounded-lg border border-[#262d40] bg-[#161a26] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-[#1e2436]"
@@ -138,17 +163,51 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {loading && !data ? (
-            <div className="py-20 text-center text-sm text-slate-400">Loading...</div>
+            <div className="py-20 text-center text-sm text-slate-400">{t.inspLoading}</div>
           ) : stats ? (
             <>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 {[
-                  { label: t.inspCurrentMin, val: formatCopper(stats.current_min), sub: `q=${stats.current_qty_at_min}`, tip: t.tipBuy },
-                  { label: t.inspMinP05, val: formatCopper(stats.min_p05), sub: "p05", accent: "text-emerald-300", tip: t.tipMinP05 },
-                  { label: t.inspMedian, val: formatCopper(stats.median_hist), sub: `ROI ${stats.roi_to_med_pct}%`, accent: "text-indigo-300", tip: t.tipMedian },
-                  { label: t.inspMaxP95, val: formatCopper(stats.max_p95), sub: `Swing ${stats.swing_pct}%`, accent: "text-amber-300", tip: t.tipMaxP95 },
-                  { label: t.inspRealSale, val: formatCopper(stats.max_real_sale), sub: "Vol-ok", accent: "text-rose-300", tip: t.tipRealSale },
-                  { label: t.inspTurnover, val: formatVol(stats.est_daily_vol), sub: `Now ${stats.current_qty}`, tip: t.tipVol },
+                  {
+                    label: t.inspCurrentMin,
+                    val: formatCopper(stats.current_min),
+                    sub: `${stats.current_qty_at_min} ${t.qtyShort}`,
+                    tip: t.tipBuy,
+                  },
+                  {
+                    label: t.inspMinP05,
+                    val: formatCopper(stats.min_p05),
+                    sub: "p05",
+                    accent: "text-emerald-300",
+                    tip: t.tipMinP05,
+                  },
+                  {
+                    label: t.inspMedian,
+                    val: formatCopper(stats.median_hist),
+                    sub: `ROI ${stats.roi_to_med_pct}%`,
+                    accent: "text-indigo-300",
+                    tip: t.tipMedian,
+                  },
+                  {
+                    label: t.inspMaxP95,
+                    val: formatCopper(stats.max_p95),
+                    sub: `${t.inspSwing} ${stats.swing_pct}%`,
+                    accent: "text-amber-300",
+                    tip: t.tipMaxP95,
+                  },
+                  {
+                    label: t.inspRealSale,
+                    val: formatCopper(stats.max_real_sale),
+                    sub: t.inspVolVerified,
+                    accent: "text-rose-300",
+                    tip: t.tipRealSale,
+                  },
+                  {
+                    label: t.inspTurnover,
+                    val: formatVol(stats.est_daily_vol, lang),
+                    sub: `${t.inspNowSupply}: ${stats.current_qty}`,
+                    tip: t.tipVol,
+                  },
                 ].map((k) => (
                   <div key={k.label} className="rounded-xl border border-[#23293a] bg-[#131722] p-3">
                     <div className="text-[11px] text-slate-400 flex items-center">
@@ -171,10 +230,10 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                   </div>
                   <div className="flex gap-1 rounded-lg bg-[#0b0d12] p-1 text-xs">
                     {[
-                      { label: "24h", val: 24 },
-                      { label: "72h", val: 72 },
-                      { label: "7d", val: 168 },
-                      { label: "All", val: 336 },
+                      { label: t.tf24h, val: 24 },
+                      { label: t.tf72h, val: 72 },
+                      { label: t.tf7d, val: 168 },
+                      { label: t.tfAll, val: 336 },
                     ].map((tf) => (
                       <button
                         key={tf.val}
@@ -210,10 +269,10 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                         }}
                         formatter={(val: any) => formatCopper(Number(val))}
                       />
-                      <Line type="monotone" dataKey="min" name="Min" stroke="#34d399" strokeWidth={2} dot={false} />
+                      <Line type="monotone" dataKey="min" name={t.colNowMin} stroke="#34d399" strokeWidth={2} dot={false} />
                       <Line type="monotone" dataKey="p10" name="P10" stroke="#60a5fa" strokeWidth={1.5} dot={false} />
                       <Line type="monotone" dataKey="p25" name="P25" stroke="#a78bfa" strokeWidth={1.5} dot={false} />
-                      <Line type="monotone" dataKey="median" name="Median" stroke="#f59e0b" strokeWidth={1.2} strokeDasharray="4 4" dot={false} />
+                      <Line type="monotone" dataKey="median" name={t.inspMedian} stroke="#f59e0b" strokeWidth={1.2} strokeDasharray="4 4" dot={false} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -231,7 +290,7 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                           fontSize: 12,
                         }}
                       />
-                      <Bar dataKey="qty" name="Total Qty" fill="#3b82f6" fillOpacity={0.35} />
+                      <Bar dataKey="qty" name={t.inspNowSupply} fill="#3b82f6" fillOpacity={0.35} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -263,7 +322,7 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                   <table className="w-full border-separate border-spacing-1 text-center font-mono text-xs">
                     <thead>
                       <tr className="text-[11px] text-slate-400">
-                        <th className="w-12 text-left">Day</th>
+                        <th className="w-12 text-left font-sans">{t.inspDay}</th>
                         {["00-03", "04-07", "08-11", "12-15", "16-19", "20-23"].map((b) => (
                           <th key={b} className="py-1 font-normal">
                             {b}
@@ -275,13 +334,13 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                       {(heatmap?.matrix || []).map((row: any) => (
                         <tr key={row.weekday}>
                           <td className="text-left font-sans text-xs font-medium text-slate-400">
-                            {row.weekday}
+                            {lang === "ru" ? WEEKDAYS_RU[row.weekday] || row.weekday : row.weekday}
                           </td>
                           {row.cells.map((cell: any) => (
                             <td
                               key={cell.block}
                               className={`rounded border px-2 py-1.5 ${cellColor(cell.median_min)}`}
-                              title={`${row.weekday} ${cell.block} (${cell.samples} snaps)`}
+                              title={`${cell.block} (${cell.samples} ${t.snaps})`}
                             >
                               {cell.median_min ? formatCopper(cell.median_min) : "—"}
                             </td>
@@ -340,9 +399,10 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                     <div className="rounded-lg bg-[#0e1118] p-2.5 border border-[#1f2536]">
                       <div className="text-slate-400">{t.inspDuration}</div>
                       <div className="font-mono text-sm font-semibold text-amber-300">
-                        {ladder.recommended_duration_hours}h{" "}
+                        {ladder.recommended_duration_hours}
+                        {t.hoursUnit}{" "}
                         <span className="text-[11px] text-slate-400">
-                          (dep{" "}
+                          ({t.inspDeposit}{" "}
                           {formatCopper(
                             ladder.recommended_duration_hours === 24
                               ? ladder.deposit_24h_total
@@ -357,19 +417,19 @@ export const ItemInspector: React.FC<Props> = ({ itemId, lang, since, onClose, o
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-[#23293a] text-slate-400">
                       <tr>
-                        <th className="py-1.5">Tier</th>
+                        <th className="py-1.5">{t.inspTier}</th>
                         <th className="py-1.5 text-right">{t.inspQty}</th>
-                        <th className="py-1.5 text-right">Price</th>
-                        <th className="py-1.5 text-right">Net Rev</th>
-                        <th className="py-1.5 text-right">Profit / ROI</th>
+                        <th className="py-1.5 text-right">{t.inspTierPrice}</th>
+                        <th className="py-1.5 text-right">{t.inspTierRev}</th>
+                        <th className="py-1.5 text-right">{t.inspTierProfit}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#1d2333] font-mono">
-                      {ladder.tiers.map((tier: any) => (
+                      {ladder.tiers.map((tier: any, idx: number) => (
                         <tr key={tier.label}>
                           <td className="py-2 font-sans text-slate-200 flex items-center gap-1.5">
                             <Layers className="h-3.5 w-3.5 text-indigo-400" />
-                            {tier.label}
+                            {tierName(idx)}
                           </td>
                           <td className="py-2 text-right text-slate-300">{tier.qty}</td>
                           <td className="py-2 text-right text-white font-semibold">

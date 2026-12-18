@@ -213,28 +213,83 @@ class TestDesktopV2Features(unittest.TestCase):
       self.assertIn("Watch console STARTED", log_txt)
       self.assertIn("Watch console STOPPED", log_txt)
 
+  def test_unified_table_schema_across_all_three_tabs(self) -> None:
+    required_keys = {
+      "item_id",
+      "name",
+      "is_1c_deposit",
+      "current_min",
+      "target_price",
+      "min_p05",
+      "median_hist",
+      "max_p95",
+      "range_position_pct",
+      "zone",
+      "wall_cost",
+      "wall_qty",
+      "wall_hours",
+      "roi_pct",
+      "est_daily_vol",
+    }
+    self.storage.upsert_watchlist(1001)
+    self.storage.upsert_watchlist(1002)
+
+    sc = self.svc.get_scanner(budget_gold=100, min_roi=12, lang="ru")
+    sw = self.svc.get_1c_swings(min_daily_vol=100, min_roi=-100, lang="ru")
+    fav = self.svc.get_watchlist_enriched(lang="ru")
+
+    self.assertGreaterEqual(len(sc["opportunities"]), 1)
+    self.assertGreaterEqual(len(sw["items"]), 2)
+    self.assertEqual(len(fav["items"]), 2)
+
+    for tab_name, rows in [
+      ("scanner", sc["opportunities"]),
+      ("swings", sw["items"]),
+      ("favorites", fav["items"]),
+    ]:
+      for row in rows:
+        missing = required_keys - set(row.keys())
+        self.assertEqual(missing, set(), f"Tab {tab_name} missing unified keys: {missing}")
+        self.assertGreater(row["target_price"], 0)
+        self.assertGreaterEqual(row["wall_cost"], 0)
+
+  def test_favorites_search_add_and_remove(self) -> None:
+    res_ru = self.storage.search_items("искусника", lang="ru")
+    self.assertEqual(len(res_ru), 1)
+    self.assertEqual(res_ru[0]["item_id"], 1001)
+
+    res_en = self.storage.search_items("Spirit", lang="en")
+    self.assertEqual(len(res_en), 1)
+    self.assertEqual(res_en[0]["item_id"], 1002)
+
+    res_id = self.storage.search_items("1003", lang="ru")
+    self.assertEqual(len(res_id), 1)
+    self.assertEqual(res_id[0]["item_id"], 1003)
+
+    self.storage.upsert_watchlist(1001)
+    self.assertEqual(self.svc.get_watchlist_enriched(lang="ru")["count"], 1)
+    self.storage.remove_watchlist(1001)
+    self.assertEqual(self.svc.get_watchlist_enriched(lang="ru")["count"], 0)
+
   def test_shutdown_and_restart_do_not_kill_console_watch(self) -> None:
     fake_srv = MagicMock()
     with (
       patch.object(srv_mod, "SERVER_INSTANCE", fake_srv),
-      patch.object(srv_mod.os, "_exit") as mock_exit,
-      patch.object(srv_mod.subprocess, "Popen") as mock_popen,
       patch.object(srv_mod.subprocess, "run") as mock_run,
     ):
       srv_mod.schedule_app_shutdown(delay_sec=0.01)
       srv_mod.time.sleep(0.05)
+      self.assertFalse(srv_mod.RESTART_REQUESTED)
       fake_srv.shutdown.assert_called()
-      mock_exit.assert_called_with(0)
       mock_run.assert_not_called()  # Never calls pkill on cli.py watch!
 
-      mock_exit.reset_mock()
+      fake_srv.reset_mock()
       srv_mod.schedule_app_restart(delay_sec=0.01)
       srv_mod.time.sleep(0.05)
-      mock_popen.assert_called_once()
-      popen_cmd = mock_popen.call_args[0][0][2]
-      self.assertIn("server.py", popen_cmd)
-      self.assertNotIn("cli.py watch", popen_cmd)
-      mock_exit.assert_called_with(0)
+      self.assertTrue(srv_mod.RESTART_REQUESTED)
+      fake_srv.shutdown.assert_called_once()
+      mock_run.assert_not_called()
+      srv_mod.RESTART_REQUESTED = False
 
 
 if __name__ == "__main__":

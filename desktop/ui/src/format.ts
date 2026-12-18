@@ -1,3 +1,5 @@
+import { Lang } from "./i18n";
+
 export function formatCopper(copper: number | null | undefined): string {
   if (copper === null || copper === undefined || Number.isNaN(copper)) return "—";
   const sign = copper < 0 ? "-" : "";
@@ -10,10 +12,11 @@ export function formatCopper(copper: number | null | undefined): string {
   return `${sign}${c}c`;
 }
 
-export function formatVol(vol: number | null | undefined): string {
-  if (!vol) return "0/d";
-  if (vol >= 1000) return `${(vol / 1000).toFixed(1)}k/d`;
-  return `${vol}/d`;
+export function formatVol(vol: number | null | undefined, lang: Lang = "ru"): string {
+  const unit = lang === "ru" ? "/д" : "/d";
+  if (!vol) return `0${unit}`;
+  if (vol >= 1000) return `${(vol / 1000).toFixed(1)}k${unit}`;
+  return `${Math.round(vol)}${unit}`;
 }
 
 export function formatLocalTime(iso: string | null | undefined): string {
