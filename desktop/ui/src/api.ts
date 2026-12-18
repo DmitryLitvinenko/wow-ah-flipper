@@ -1,3 +1,5 @@
+import { Lang } from "./i18n";
+
 const API_BASE =
   typeof window !== "undefined" && window.location.protocol === "tauri:"
     ? "http://127.0.0.1:8741"
@@ -20,14 +22,23 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+function qSince(since: string): string {
+  return since ? `&since=${encodeURIComponent(since)}` : "";
+}
+
 export const api = {
   baseUrl: API_BASE,
   getStatus: () => req<any>("/api/status"),
-  getScanner: (budget: number, minRoi = 12) =>
-    req<any>(`/api/scanner?budget=${encodeURIComponent(budget)}&min_roi=${encodeURIComponent(minRoi)}`),
-  getSwings: (minVol = 300, minRoi = 20) =>
-    req<any>(`/api/swings?min_vol=${encodeURIComponent(minVol)}&min_roi=${encodeURIComponent(minRoi)}`),
-  getWatchlist: () => req<any>("/api/watchlist"),
+  getScanner: (budget: number, minRoi: number, lang: Lang, since: string) =>
+    req<any>(
+      `/api/scanner?budget=${encodeURIComponent(budget)}&min_roi=${encodeURIComponent(minRoi)}&lang=${lang}${qSince(since)}`
+    ),
+  getSwings: (minVol: number, minRoi: number, lang: Lang, since: string) =>
+    req<any>(
+      `/api/swings?min_vol=${encodeURIComponent(minVol)}&min_roi=${encodeURIComponent(minRoi)}&lang=${lang}${qSince(since)}`
+    ),
+  getWatchlist: (lang: Lang, since: string) =>
+    req<any>(`/api/watchlist?lang=${lang}${qSince(since)}`),
   upsertWatchlist: (payload: {
     item_id: number;
     tag?: string;
@@ -37,7 +48,7 @@ export const api = {
   }) => req<any>("/api/watchlist", { method: "POST", body: JSON.stringify(payload) }),
   removeWatchlist: (itemId: number) =>
     req<any>(`/api/watchlist/${itemId}`, { method: "DELETE" }),
-  getBlacklist: () => req<any>("/api/blacklist"),
+  getBlacklist: (lang: Lang) => req<any>(`/api/blacklist?lang=${lang}`),
   muteItem: (payload: {
     item_id: number;
     reason?: string;
@@ -51,15 +62,30 @@ export const api = {
     }),
   unmuteItem: (itemId: number) =>
     req<any>(`/api/blacklist/${itemId}`, { method: "DELETE" }),
-  getItemInspector: (itemId: number, limit = 168, qty = 100, buyPrice?: number) => {
+  getItemInspector: (
+    itemId: number,
+    lang: Lang,
+    since: string,
+    limit = 168,
+    qty = 100,
+    buyPrice?: number
+  ) => {
     const bp = buyPrice && buyPrice > 0 ? `&buy_price=${Math.round(buyPrice)}` : "";
-    return req<any>(`/api/item/${itemId}?limit=${limit}&qty=${qty}${bp}`);
+    return req<any>(
+      `/api/item/${itemId}?lang=${lang}&limit=${limit}&qty=${qty}${bp}${qSince(since)}`
+    );
   },
-  searchItems: (q: string) => req<any>(`/api/search?q=${encodeURIComponent(q)}`),
+  searchItems: (q: string, lang: Lang) =>
+    req<any>(`/api/search?q=${encodeURIComponent(q)}&lang=${lang}`),
   launchWatchConsole: (minute = 4) =>
     req<any>("/api/console/launch-watch", {
       method: "POST",
       body: JSON.stringify({ minute }),
+    }),
+  setAutoWatch: (enabled: boolean) =>
+    req<any>("/api/auto-watch", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
     }),
   collectNow: () => req<any>("/api/collect", { method: "POST", body: "{}" }),
 };

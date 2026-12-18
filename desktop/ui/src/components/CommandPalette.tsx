@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Search, Star, X } from "lucide-react";
 import { api } from "../api";
+import { dict, Lang } from "../i18n";
 
 interface Props {
   open: boolean;
+  lang: Lang;
   onClose: () => void;
   onSelectItem: (itemId: number) => void;
   onAddWatchlist: (itemId: number) => void;
@@ -11,10 +13,12 @@ interface Props {
 
 export const CommandPalette: React.FC<Props> = ({
   open,
+  lang,
   onClose,
   onSelectItem,
   onAddWatchlist,
 }) => {
+  const t = dict[lang];
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<any[]>([]);
 
@@ -23,7 +27,7 @@ export const CommandPalette: React.FC<Props> = ({
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const res = await api.searchItems(query);
+        const res = await api.searchItems(query, lang);
         if (active) setResults(res.items || []);
       } catch {
         if (active) setResults([]);
@@ -33,7 +37,7 @@ export const CommandPalette: React.FC<Props> = ({
       active = false;
       clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open, query, lang]);
 
   if (!open) return null;
 
@@ -52,7 +56,7 @@ export const CommandPalette: React.FC<Props> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search item by Russian/English name or ID (e.g. Э'ко, 262890)..."
+            placeholder={t.searchPlaceholder}
             className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 outline-none"
           />
           <button onClick={onClose} className="text-slate-400 hover:text-white">
@@ -62,9 +66,7 @@ export const CommandPalette: React.FC<Props> = ({
 
         <div className="max-h-96 overflow-y-auto divide-y divide-[#1b2030]">
           {results.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-500">
-              No matching items in local cache.
-            </div>
+            <div className="p-6 text-center text-xs text-slate-500">—</div>
           ) : (
             results.map((item) => (
               <div
@@ -89,10 +91,9 @@ export const CommandPalette: React.FC<Props> = ({
                 <button
                   onClick={() => onAddWatchlist(item.item_id)}
                   className="flex items-center gap-1 rounded-lg border border-[#262d40] bg-[#141824] px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/15"
-                  title="Add to My Trading Items"
                 >
                   <Star className="h-3 w-3" />
-                  Track
+                  {t.inspTrack}
                 </button>
               </div>
             ))

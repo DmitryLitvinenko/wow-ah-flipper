@@ -47,6 +47,7 @@ DB_PATH = ROOT_DIR / "data" / "market.db"
 WATCH_LOG_PATH = ROOT_DIR / "data" / "watch.log"
 LOCK_PATH = ROOT_DIR / "data" / "collect.lock"
 STATIC_DIR = ROOT_DIR / "desktop" / "ui" / "dist"
+MAX_DB_SIZE_MB = 2048.0
 
 
 class FlipperService:
@@ -56,8 +57,32 @@ class FlipperService:
     self.settings = load_blizzard_settings(ROOT_DIR)
     self.storage = MarketStorage(DB_PATH)
     self._cache_lock = threading.Lock()
-    self._history_cache: dict[str, Any] = {"snap_id": -1, "data": None}
+    self._history_cache: dict[tuple[int, str], Any] = {}
     self._swings_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    self.auto_watch_enabled = False
+    self._auto_watch_thread: threading.Thread | None = None
+
+  def _resolve_locales_safe(self, item_ids: list[int], lang: str) -> dict[int, dict[str, Any]]:
+    """Fetch locales from SQLite and opportunistically resolve missing names via Wowhead."""
+    if not item_ids:
+      return {}
+    cached = self.storage.get_item_locales(item_ids, lang)
+    missing = [iid for iid in item_ids if iid not in cached]
+    if missing:
+      try:
+        localizer = ItemLocalizer(self.storage, lang=lang)
+        resolved = localizer.resolve_items(missing[:40])
+        cached.update(resolved)
+      except Exception:
+        pass
+    # Fallback to alternate language if still missing (e.g., offline)
+    still_missing = [iid for iid in item_ids if iid not in cached]
+    if still_missing:
+      alt_lang = "en" if lang == "ru" else "ru"
+      alt_cached = self.storage.get_item_locales(still_missing, alt_lang)
+      for iid, val in alt_cached.items():
+        cached.setdefault(iid, val)
+    return cached
 
   def _get_target(self) -> tuple[str, int, int]:
     return (
@@ -66,23 +91,30 @@ class FlipperService:
       int(self.settings.house_id),
     )
 
-  def _load_history_cached(self) -> tuple[list[dict[str, Any]], dict[tuple[int, int], list[dict[str, Any]]], int, str, int]:
+  def _load_history_cached(
+    self,
+    since_iso: str | None = None,
+  ) -> tuple[list[dict[str, Any]], dict[tuple[int, int], list[dict[str, Any]]], int, str, int]:
     region, ruleset_id, house_id = self._get_target()
     meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
     snap_id = int(meta["latest_id"])
+    key = (snap_id, since_iso or "")
     with self._cache_lock:
-      if self._history_cache["snap_id"] == snap_id and self._history_cache["data"] is not None:
-        return (*self._history_cache["data"], snap_id)
+      if key in self._history_cache:
+        return (*self._history_cache[key], snap_id)
 
-    loaded = self.storage.load_history(region, ruleset_id, house_id)
+    loaded = self.storage.load_history(region, ruleset_id, house_id, since_iso=since_iso)
     with self._cache_lock:
-      self._history_cache = {"snap_id": snap_id, "data": loaded}
+      if len(self._history_cache) > 6:
+        self._history_cache.clear()
+      self._history_cache[key] = loaded
     return (*loaded, snap_id)
 
   def get_status(self) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
     meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
     db_size_mb = round(DB_PATH.stat().st_size / (1024 * 1024), 2) if DB_PATH.exists() else 0.0
+    db_usage_pct = round(min(100.0, (db_size_mb / MAX_DB_SIZE_MB) * 100.0), 1)
 
     log_lines: list[str] = []
     if WATCH_LOG_PATH.exists():
@@ -110,20 +142,41 @@ class FlipperService:
       "ruleset_id": ruleset_id,
       "house_id": house_id,
       "db_size_mb": db_size_mb,
+      "db_limit_mb": MAX_DB_SIZE_MB,
+      "db_usage_pct": db_usage_pct,
+      "db_warning": db_size_mb >= MAX_DB_SIZE_MB * 0.85,
       "watch_running": watch_running,
+      "auto_watch_enabled": self.auto_watch_enabled,
       "watch_log_tail": log_lines,
       **meta,
     }
+
+  def set_auto_watch(self, enabled: bool) -> dict[str, Any]:
+    self.auto_watch_enabled = bool(enabled)
+    if self.auto_watch_enabled and (self._auto_watch_thread is None or not self._auto_watch_thread.is_alive()):
+      self._auto_watch_thread = threading.Thread(target=self._auto_watch_loop, daemon=True)
+      self._auto_watch_thread.start()
+    return {"ok": True, "auto_watch_enabled": self.auto_watch_enabled}
+
+  def _auto_watch_loop(self) -> None:
+    last_hour = -1
+    while self.auto_watch_enabled:
+      now = datetime.now()
+      if now.minute >= 4 and now.hour != last_hour:
+        last_hour = now.hour
+        self.trigger_collect_now()
+      time.sleep(20)
 
   def get_scanner(
     self,
     budget_gold: float = 83.0,
     min_roi: float = 12.0,
     lang: str = "ru",
+    since_iso: str | None = None,
     top: int = 30,
   ) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
-    latest_rows, history, hourly_count, latest_ts, snap_id = self._load_history_cached()
+    latest_rows, history, hourly_count, latest_ts, snap_id = self._load_history_cached(since_iso=since_iso)
     fee_rate = infer_house_fee(house_id)
     muted_ids = self.storage.get_active_blacklisted_ids()
 
@@ -146,7 +199,7 @@ class FlipperService:
     peaks = [p for p in peaks if p.item_id not in muted_ids][:15]
 
     all_ids = list({o.item_id for o in opps} | {p.item_id for p in peaks})
-    locales = self.storage.get_item_locales(all_ids, lang)
+    locales = self._resolve_locales_safe(all_ids, lang)
     attach_localization(opps, locales)
     attach_sell_peak_localization(peaks, locales)
 
@@ -165,15 +218,16 @@ class FlipperService:
 
   def get_1c_swings(
     self,
-    min_daily_vol: int = 300,
-    min_roi: float = 20.0,
+    min_daily_vol: int = 100,
+    min_roi: float = -100.0,
     lang: str = "ru",
+    since_iso: str | None = None,
   ) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
     meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
     snap_id = int(meta["latest_id"])
     muted_ids = self.storage.get_active_blacklisted_ids()
-    cache_key = (snap_id, min_daily_vol, round(min_roi, 1), lang, tuple(sorted(muted_ids)))
+    cache_key = (snap_id, min_daily_vol, round(min_roi, 1), lang, since_iso or "", tuple(sorted(muted_ids)))
     with self._cache_lock:
       cached = self._swings_cache.get(cache_key)
     if cached is None:
@@ -186,8 +240,17 @@ class FlipperService:
         blacklisted_ids=muted_ids,
         min_daily_vol=min_daily_vol,
         min_roi=min_roi,
-        limit=80,
+        since_iso=since_iso,
+        limit=150,
       )
+      if lang == "en" and cached:
+        # Opportunistically resolve English names for top 30 swings if missing
+        top_ids = [int(x["item_id"]) for x in cached[:30]]
+        locs = self._resolve_locales_safe(top_ids, "en")
+        for x in cached:
+          loc = locs.get(int(x["item_id"]))
+          if loc and loc.get("name"):
+            x["name"] = str(loc["name"])
       with self._cache_lock:
         if len(self._swings_cache) > 12:
           self._swings_cache.clear()
@@ -198,18 +261,20 @@ class FlipperService:
       "items": cached,
     }
 
-  def get_watchlist_enriched(self, lang: str = "ru") -> dict[str, Any]:
+  def get_watchlist_enriched(self, lang: str = "ru", since_iso: str | None = None) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
     entries = self.storage.list_watchlist()
     item_ids = [int(e["item_id"]) for e in entries]
-    locales = self.storage.get_item_locales(item_ids, lang)
+    locales = self._resolve_locales_safe(item_ids, lang)
     muted_ids = self.storage.get_active_blacklisted_ids()
 
     enriched: list[dict[str, Any]] = []
     for e in entries:
       iid = int(e["item_id"])
       loc = locales.get(iid, {})
-      series = self.storage.get_item_series(iid, region, ruleset_id, house_id, limit=240)
+      series = self.storage.get_item_series(
+        iid, region, ruleset_id, house_id, limit=336, since_iso=since_iso
+      )
       stats = compute_troll_filtered_stats(series)
       target_buy = e["target_buy"]
       target_sell = e["target_sell"]
@@ -244,12 +309,15 @@ class FlipperService:
     limit: int = 240,
     qty: int = 100,
     buy_price: int | None = None,
+    since_iso: str | None = None,
   ) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
-    series = self.storage.get_item_series(item_id, region, ruleset_id, house_id, limit=limit)
+    series = self.storage.get_item_series(
+      item_id, region, ruleset_id, house_id, limit=limit, since_iso=since_iso
+    )
     stats = compute_troll_filtered_stats(series)
     heatmap = compute_heatmap(series, utc_offset_hours=2)
-    locales = self.storage.get_item_locales([item_id], lang)
+    locales = self._resolve_locales_safe([item_id], lang)
     loc = locales.get(item_id, {})
     v_price = loc.get("vendor_price")
 
@@ -282,7 +350,7 @@ class FlipperService:
   def get_blacklist_enriched(self, lang: str = "ru") -> dict[str, Any]:
     rows = self.storage.list_blacklist(active_only=True)
     ids = [int(r["item_id"]) for r in rows]
-    locales = self.storage.get_item_locales(ids, lang)
+    locales = self._resolve_locales_safe(ids, lang)
     items = [
       {
         **r,
@@ -396,26 +464,31 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(SERVICE.get_status())
         return
       if path == "/api/scanner":
+        since = q_str("since", "") or None
         self._send_json(
           SERVICE.get_scanner(
             budget_gold=q_float("budget", 83.0),
             min_roi=q_float("min_roi", 12.0),
             lang=q_str("lang", "ru"),
+            since_iso=since,
             top=q_int("top", 30),
           )
         )
         return
       if path == "/api/swings":
+        since = q_str("since", "") or None
         self._send_json(
           SERVICE.get_1c_swings(
-            min_daily_vol=q_int("min_vol", 300),
-            min_roi=q_float("min_roi", 20.0),
+            min_daily_vol=q_int("min_vol", 100),
+            min_roi=q_float("min_roi", -100.0),
             lang=q_str("lang", "ru"),
+            since_iso=since,
           )
         )
         return
       if path == "/api/watchlist":
-        self._send_json(SERVICE.get_watchlist_enriched(lang=q_str("lang", "ru")))
+        since = q_str("since", "") or None
+        self._send_json(SERVICE.get_watchlist_enriched(lang=q_str("lang", "ru"), since_iso=since))
         return
       if path == "/api/blacklist":
         self._send_json(SERVICE.get_blacklist_enriched(lang=q_str("lang", "ru")))
@@ -423,12 +496,16 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/search":
         q = q_str("q", "")
         lang = q_str("lang", "ru")
-        self._send_json({"items": SERVICE.storage.search_items(q, lang=lang, limit=30)})
+        items = SERVICE.storage.search_items(q, lang=lang, limit=30)
+        if not items and lang == "en":
+          items = SERVICE.storage.search_items(q, lang="ru", limit=30)
+        self._send_json({"items": items})
         return
       if path.startswith("/api/item/"):
         item_id = int(path.split("/api/item/")[1].split("/")[0])
         bp_raw = qs.get("buy_price", [""])[0]
         bp = int(bp_raw) if bp_raw.isdigit() else None
+        since = q_str("since", "") or None
         self._send_json(
           SERVICE.get_item_inspector(
             item_id=item_id,
@@ -436,6 +513,7 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
             limit=q_int("limit", 240),
             qty=q_int("qty", 100),
             buy_price=bp,
+            since_iso=since,
           )
         )
         return
@@ -496,6 +574,9 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/console/launch-watch":
         minute = int(data.get("minute") or 4)
         self._send_json(SERVICE.launch_watch_console(minute=minute))
+        return
+      if path == "/api/auto-watch":
+        self._send_json(SERVICE.set_auto_watch(bool(data.get("enabled"))))
         return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())

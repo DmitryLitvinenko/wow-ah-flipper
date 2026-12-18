@@ -339,9 +339,10 @@ def scan_1c_deposit_swings(
   house_id: int,
   lang: str = "ru",
   blacklisted_ids: set[int] | None = None,
-  min_daily_vol: int = 300,
-  min_roi: float = 20.0,
-  limit: int = 60,
+  min_daily_vol: int = 100,
+  min_roi: float = -100.0,
+  since_iso: str | None = None,
+  limit: int = 150,
 ) -> list[dict[str, Any]]:
   """Scan zero/1c-deposit items with troll-filtered p05/Med/p95 bands."""
   muted = blacklisted_ids or set()
@@ -351,16 +352,25 @@ def scan_1c_deposit_swings(
     return []
 
   with storage._connect() as conn:
+    # Match items known to have 0/NULL vendor_price in any cached locale,
+    # preferring the requested lang name with fallback to ru/en.
     candidates = conn.execute(
       """
-      SELECT o.item_id, l.name, l.vendor_price, o.min_unit, o.qty_at_min,
-             o.p10_unit, o.p25_unit, o.median_unit, o.total_qty
+      SELECT o.item_id,
+             COALESCE(l_req.name, l_any.name) AS name,
+             COALESCE(l_req.vendor_price, l_any.vendor_price) AS vendor_price,
+             o.min_unit, o.qty_at_min, o.p10_unit, o.p25_unit, o.median_unit, o.total_qty
       FROM orderbook o
-      JOIN item_locales l ON l.item_id = o.item_id AND l.lang = ?
+      JOIN (
+        SELECT item_id, MIN(name) AS name, MIN(COALESCE(vendor_price, 0)) AS vendor_price
+        FROM item_locales
+        GROUP BY item_id
+        HAVING MIN(COALESCE(vendor_price, 0)) = 0
+      ) l_any ON l_any.item_id = o.item_id
+      LEFT JOIN item_locales l_req ON l_req.item_id = o.item_id AND l_req.lang = ?
       WHERE o.snapshot_id = ?
-        AND (l.vendor_price IS NULL OR l.vendor_price = 0)
-        AND o.total_qty >= 60
-        AND o.min_unit >= 50
+        AND o.total_qty >= 40
+        AND o.min_unit >= 30
       """,
       (lang, latest_id),
     ).fetchall()
@@ -370,8 +380,10 @@ def scan_1c_deposit_swings(
     iid = int(row["item_id"])
     if iid in muted:
       continue
-    series = storage.get_item_series(iid, region, ruleset_id, house_id, limit=240)
-    if len(series) < 20:
+    series = storage.get_item_series(
+      iid, region, ruleset_id, house_id, limit=336, since_iso=since_iso
+    )
+    if len(series) < 12:
       continue
     stats = compute_troll_filtered_stats(series)
     if stats["est_daily_vol"] < min_daily_vol:
@@ -379,7 +391,7 @@ def scan_1c_deposit_swings(
     if stats["roi_to_med_pct"] < min_roi:
       continue
     buy_ceiling = max(stats["min_p05"], int(round(stats["median_hist"] * 0.78)))
-    score = stats["roi_to_med_pct"] * (min(stats["est_daily_vol"], 5000) ** 0.35)
+    score = max(0.0, stats["roi_to_med_pct"]) * (min(stats["est_daily_vol"], 5000) ** 0.35)
     results.append(
       {
         "item_id": iid,
@@ -392,5 +404,5 @@ def scan_1c_deposit_swings(
       }
     )
 
-  results.sort(key=lambda x: (x["range_position_pct"] > 35.0, -x["score"]))
+  results.sort(key=lambda x: (x["range_position_pct"] > 30.0, -x["score"], -x["est_daily_vol"]))
   return results[:limit]

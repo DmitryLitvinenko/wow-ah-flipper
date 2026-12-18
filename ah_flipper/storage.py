@@ -207,18 +207,30 @@ class MarketStorage:
     ruleset_id: int,
     house_id: int,
     max_snapshots: int = 336,
+    since_iso: str | None = None,
   ) -> tuple[list[dict[str, Any]], dict[tuple[int, int], list[dict[str, Any]]], int, str]:
     """Load latest orderbook rows and historical median/qty series from SQLite."""
     with self._connect() as conn:
-      snaps = conn.execute(
-        """
-        SELECT id, fetched_at, last_modified, source_type
-        FROM snapshots
-        WHERE region = ? AND ruleset_id = ? AND house_id = ?
-        ORDER BY id DESC LIMIT ?
-        """,
-        (region, ruleset_id, house_id, max_snapshots * 2),
-      ).fetchall()
+      if since_iso:
+        snaps = conn.execute(
+          """
+          SELECT id, fetched_at, last_modified, source_type
+          FROM snapshots
+          WHERE region = ? AND ruleset_id = ? AND house_id = ? AND fetched_at >= ?
+          ORDER BY id DESC LIMIT ?
+          """,
+          (region, ruleset_id, house_id, since_iso, max_snapshots * 2),
+        ).fetchall()
+      else:
+        snaps = conn.execute(
+          """
+          SELECT id, fetched_at, last_modified, source_type
+          FROM snapshots
+          WHERE region = ? AND ruleset_id = ? AND house_id = ?
+          ORDER BY id DESC LIMIT ?
+          """,
+          (region, ruleset_id, house_id, max_snapshots * 2),
+        ).fetchall()
       if not snaps:
         return [], {}, 0, ""
 
@@ -386,9 +398,10 @@ class MarketStorage:
         """,
         (region, ruleset_id, house_id),
       ).fetchone()
-      cnt = conn.execute(
+      agg = conn.execute(
         """
-        SELECT COUNT(*) AS c FROM snapshots
+        SELECT COUNT(*) AS c, MIN(fetched_at) AS min_ts, MAX(fetched_at) AS max_ts
+        FROM snapshots
         WHERE region = ? AND ruleset_id = ? AND house_id = ? AND source_type = 'commodities'
         """,
         (region, ruleset_id, house_id),
@@ -400,13 +413,19 @@ class MarketStorage:
         "last_modified": "",
         "items_count": 0,
         "total_snapshots": 0,
+        "min_date": "",
+        "max_date": "",
       }
+    min_ts = str(agg["min_ts"] or "") if agg else ""
+    max_ts = str(agg["max_ts"] or "") if agg else ""
     return {
       "latest_id": int(latest["id"]),
       "fetched_at": str(latest["fetched_at"]),
       "last_modified": str(latest["last_modified"]),
       "items_count": int(latest["items_count"]),
-      "total_snapshots": int(cnt["c"]) if cnt else 0,
+      "total_snapshots": int(agg["c"]) if agg else 0,
+      "min_date": min_ts[:10],
+      "max_date": max_ts[:10],
     }
 
   def get_item_series(
@@ -416,22 +435,39 @@ class MarketStorage:
     ruleset_id: int,
     house_id: int,
     limit: int = 336,
+    since_iso: str | None = None,
   ) -> list[dict[str, Any]]:
     """Fast indexed lookup of a single item's historical orderbook snapshots."""
     with self._connect() as conn:
-      rows = conn.execute(
-        """
-        SELECT s.id AS snapshot_id, s.fetched_at, o.min_unit, o.qty_at_min,
-               o.p10_unit, o.p25_unit, o.median_unit, o.total_qty,
-               o.listings, o.reset_cost_to_p10, o.reset_qty_to_p10
-        FROM orderbook o
-        JOIN snapshots s ON s.id = o.snapshot_id
-        WHERE o.item_id = ? AND s.region = ? AND s.ruleset_id = ?
-          AND s.house_id = ? AND s.source_type = 'commodities'
-        ORDER BY s.id DESC LIMIT ?
-        """,
-        (item_id, region, ruleset_id, house_id, limit),
-      ).fetchall()
+      if since_iso:
+        rows = conn.execute(
+          """
+          SELECT s.id AS snapshot_id, s.fetched_at, o.min_unit, o.qty_at_min,
+                 o.p10_unit, o.p25_unit, o.median_unit, o.total_qty,
+                 o.listings, o.reset_cost_to_p10, o.reset_qty_to_p10
+          FROM orderbook o
+          JOIN snapshots s ON s.id = o.snapshot_id
+          WHERE o.item_id = ? AND s.region = ? AND s.ruleset_id = ?
+            AND s.house_id = ? AND s.source_type = 'commodities'
+            AND s.fetched_at >= ?
+          ORDER BY s.id DESC LIMIT ?
+          """,
+          (item_id, region, ruleset_id, house_id, since_iso, limit),
+        ).fetchall()
+      else:
+        rows = conn.execute(
+          """
+          SELECT s.id AS snapshot_id, s.fetched_at, o.min_unit, o.qty_at_min,
+                 o.p10_unit, o.p25_unit, o.median_unit, o.total_qty,
+                 o.listings, o.reset_cost_to_p10, o.reset_qty_to_p10
+          FROM orderbook o
+          JOIN snapshots s ON s.id = o.snapshot_id
+          WHERE o.item_id = ? AND s.region = ? AND s.ruleset_id = ?
+            AND s.house_id = ? AND s.source_type = 'commodities'
+          ORDER BY s.id DESC LIMIT ?
+          """,
+          (item_id, region, ruleset_id, house_id, limit),
+        ).fetchall()
     return [dict(r) for r in reversed(rows)]
 
   def search_items(
