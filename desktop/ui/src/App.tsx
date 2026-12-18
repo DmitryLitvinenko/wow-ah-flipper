@@ -4,7 +4,9 @@ import {
   Check,
   Coins,
   Power,
+  PowerOff,
   RefreshCw,
+  RotateCw,
   Sparkles,
 } from "lucide-react";
 import { api } from "./api";
@@ -46,6 +48,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+  const [appState, setAppState] = useState<"running" | "restarting" | "stopped">("running");
+  const reqSeqRef = useRef(0);
 
   const availableDates = useMemo(
     () => buildDateList(status?.min_date || "", status?.max_date || ""),
@@ -59,26 +63,34 @@ export default function App() {
   };
 
   const refreshAll = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       const [st, sc, sw] = await Promise.all([
         api.getStatus(),
         api.getScanner(budget, minRoi, lang, sinceDate),
         api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setStatus(st);
       setScanner(sc);
       setSwings(sw);
     } catch (err: any) {
-      notify(`API error: ${err?.message || err}`);
+      if (seq !== reqSeqRef.current) return;
+      if (appState === "running") {
+        notify(`API error: ${err?.message || err}`);
+      }
     }
-  }, [budget, minRoi, swingMinVol, swingOnlyDips, lang, sinceDate]);
+  }, [budget, minRoi, swingMinVol, swingOnlyDips, lang, sinceDate, appState]);
 
   const refreshRef = useRef(refreshAll);
   refreshRef.current = refreshAll;
   const lastSnapIdRef = useRef<number>(-1);
 
   useEffect(() => {
-    refreshAll();
+    const timer = setTimeout(() => {
+      refreshAll();
+    }, 100);
+    return () => clearTimeout(timer);
   }, [refreshAll]);
 
   useEffect(() => {
@@ -160,8 +172,68 @@ export default function App() {
     }
   };
 
+  const handleRestartApp = async () => {
+    setAppState("restarting");
+    try {
+      await api.restartApp();
+    } catch {
+      // Expected as server closes
+    }
+    const start = Date.now();
+    const poll = setInterval(async () => {
+      if (Date.now() - start > 15000) {
+        clearInterval(poll);
+        setAppState("stopped");
+        return;
+      }
+      try {
+        const h = await api.getHealth();
+        if (h?.ok) {
+          clearInterval(poll);
+          window.location.reload();
+        }
+      } catch {
+        // Wait for server to come back up
+      }
+    }, 500);
+  };
+
+  const handleShutdownApp = async () => {
+    try {
+      await api.shutdownApp();
+    } catch {
+      // Expected as server closes
+    }
+    setAppState("stopped");
+  };
+
   const dbUsagePct = status?.db_usage_pct || 0;
   const watchOn = Boolean(status?.watch_running);
+  const filteredOpps = useMemo(
+    () => (scanner?.opportunities || []).filter((op: any) => Number(op.roi_pct || 0) >= minRoi),
+    [scanner?.opportunities, minRoi]
+  );
+
+  if (appState === "stopped" || appState === "restarting") {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#0b0d12] text-slate-100 p-6 text-center">
+        <div className="max-w-md rounded-2xl border border-[#23293a] bg-[#111520] p-8 shadow-2xl space-y-3">
+          {appState === "restarting" ? (
+            <>
+              <RotateCw className="mx-auto h-8 w-8 animate-spin text-indigo-400" />
+              <h1 className="text-lg font-semibold text-white">{t.appRestarting}</h1>
+            </>
+          ) : (
+            <>
+              <PowerOff className="mx-auto h-8 w-8 text-rose-400" />
+              <h1 className="text-lg font-semibold text-white">{t.appStoppedTitle}</h1>
+              <p className="text-xs text-slate-400 leading-relaxed">{t.appStoppedSub}</p>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0b0d12] text-slate-100">
@@ -181,7 +253,7 @@ export default function App() {
 
         <nav className="flex-1 space-y-1 p-3">
           {[
-            { id: "scanner", label: t.navScanner, icon: Sparkles, count: scanner?.opportunities?.length },
+            { id: "scanner", label: t.navScanner, icon: Sparkles, count: filteredOpps.length },
             { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
           ].map((item) => {
             const Icon = item.icon;
@@ -316,6 +388,24 @@ export default function App() {
               <RefreshCw className={`h-3.5 w-3.5 ${collecting ? "animate-spin" : ""}`} />
               {t.collectNow}
             </button>
+
+            <button
+              onClick={handleRestartApp}
+              className="flex items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+              title={t.tipRestart}
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              {t.restartApp}
+            </button>
+
+            <button
+              onClick={handleShutdownApp}
+              className="flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+              title={t.tipShutdown}
+            >
+              <PowerOff className="h-3.5 w-3.5" />
+              {t.shutdownApp}
+            </button>
           </div>
         </header>
 
@@ -359,7 +449,7 @@ export default function App() {
               <section className="rounded-2xl border border-[#1f2536] bg-[#111520] overflow-hidden">
                 <div className="flex items-center justify-between border-b border-[#1f2536] px-5 py-3.5">
                   <h2 className="text-sm font-semibold text-white">
-                    {t.buySignalsTitle} ({scanner?.opportunities?.length || 0})
+                    {t.buySignalsTitle} ({filteredOpps.length})
                   </h2>
                   <span className="text-xs text-slate-400">{t.clickRowHint}</span>
                 </div>
@@ -396,14 +486,14 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#1a2030]">
-                      {(scanner?.opportunities || []).length === 0 ? (
+                      {filteredOpps.length === 0 ? (
                         <tr>
                           <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
                             {t.noSignals}
                           </td>
                         </tr>
                       ) : (
-                        scanner.opportunities.map((op: any) => (
+                        filteredOpps.map((op: any) => (
                           <tr
                             key={op.item_id}
                             onClick={() => setInspectItemId(op.item_id)}

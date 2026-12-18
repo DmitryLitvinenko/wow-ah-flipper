@@ -7,6 +7,7 @@ import argparse
 import fcntl
 import json
 import mimetypes
+import os
 import subprocess
 import sys
 import threading
@@ -409,6 +410,50 @@ class FlipperService:
 
 
 SERVICE = FlipperService()
+SERVER_INSTANCE: ThreadingHTTPServer | None = None
+SERVER_HOST = "127.0.0.1"
+SERVER_PORT = 8741
+
+
+def schedule_app_shutdown(delay_sec: float = 0.25) -> None:
+  """Shut down only the desktop API server (never touches cli.py watch)."""
+  def _stop() -> None:
+    time.sleep(delay_sec)
+    if SERVER_INSTANCE is not None:
+      try:
+        SERVER_INSTANCE.shutdown()
+      except Exception:
+        pass
+    os._exit(0)
+
+  threading.Thread(target=_stop, daemon=True).start()
+
+
+def schedule_app_restart(delay_sec: float = 0.25) -> None:
+  """Restart only the desktop API server in a detached process (never touches cli.py watch)."""
+  def _restart() -> None:
+    time.sleep(delay_sec)
+    if SERVER_INSTANCE is not None:
+      try:
+        SERVER_INSTANCE.shutdown()
+        SERVER_INSTANCE.server_close()
+      except Exception:
+        pass
+    cmd = (
+      f"sleep 0.4 && exec '{sys.executable}' '{Path(__file__).resolve()}' "
+      f"--host '{SERVER_HOST}' --port {int(SERVER_PORT)}"
+    )
+    subprocess.Popen(
+      ["/bin/sh", "-c", cmd],
+      cwd=str(ROOT_DIR),
+      start_new_session=True,
+      stdin=subprocess.DEVNULL,
+      stdout=subprocess.DEVNULL,
+      stderr=subprocess.DEVNULL,
+    )
+    os._exit(0)
+
+  threading.Thread(target=_restart, daemon=True).start()
 
 
 class FlipperHTTPHandler(BaseHTTPRequestHandler):
@@ -428,6 +473,7 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     self.send_response(status)
     self._send_cors_headers()
+    self.send_header("Cache-Control", "no-store")
     self.send_header("Content-Type", "application/json; charset=utf-8")
     self.send_header("Content-Length", str(len(body)))
     self.end_headers()
@@ -588,6 +634,14 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/console/stop-watch":
         self._send_json(SERVICE.stop_watch_console())
         return
+      if path == "/api/app/shutdown":
+        self._send_json({"ok": True, "message": "Desktop app shutting down (console watch untouched)."})
+        schedule_app_shutdown()
+        return
+      if path == "/api/app/restart":
+        self._send_json({"ok": True, "message": "Desktop app restarting (console watch untouched)."})
+        schedule_app_restart()
+        return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())
         return
@@ -656,6 +710,7 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
     ctype, _ = mimetypes.guess_type(str(target))
     body = target.read_bytes()
     self.send_response(200)
+    self.send_header("Cache-Control", "no-cache")
     self.send_header("Content-Type", ctype or "application/octet-stream")
     self.send_header("Content-Length", str(len(body)))
     self.end_headers()
@@ -668,7 +723,11 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
+  global SERVER_INSTANCE, SERVER_HOST, SERVER_PORT
+  SERVER_HOST = host
+  SERVER_PORT = port
   server = ReusableThreadingHTTPServer((host, port), FlipperHTTPHandler)
+  SERVER_INSTANCE = server
   print(f"AH Flipper Desktop API v{__version__} listening on http://{host}:{port}", flush=True)
   try:
     server.serve_forever()

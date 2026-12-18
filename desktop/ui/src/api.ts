@@ -28,6 +28,7 @@ function qSince(since: string): string {
 
 export const api = {
   baseUrl: API_BASE,
+  getHealth: () => req<any>("/api/health"),
   getStatus: () => req<any>("/api/status"),
   getScanner: (budget: number, minRoi: number, lang: Lang, since: string) =>
     req<any>(
@@ -84,6 +85,16 @@ export const api = {
     }),
   stopWatchConsole: () =>
     req<any>("/api/console/stop-watch", {
+      method: "POST",
+      body: "{}",
+    }),
+  shutdownApp: () =>
+    req<any>("/api/app/shutdown", {
+      method: "POST",
+      body: "{}",
+    }),
+  restartApp: () =>
+    req<any>("/api/app/restart", {
       method: "POST",
       body: "{}",
     }),
