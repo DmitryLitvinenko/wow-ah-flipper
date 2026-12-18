@@ -1,5 +1,5 @@
-import React from "react";
-import { Star } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Star } from "lucide-react";
 import { formatCopper, formatVol } from "../format";
 import { dict, Lang } from "../i18n";
 import { InfoTip } from "./InfoTip";
@@ -27,6 +27,31 @@ export interface UnifiedRow {
   total_cost?: number;
 }
 
+type SortKey =
+  | "name"
+  | "current_min"
+  | "target_price"
+  | "median_hist"
+  | "range_position_pct"
+  | "wall_cost"
+  | "roi_pct"
+  | "est_daily_vol"
+  | "favorite";
+
+type SortDir = "asc" | "desc";
+
+const DEFAULT_DIR: Record<SortKey, SortDir> = {
+  name: "asc",
+  current_min: "asc",
+  target_price: "desc",
+  median_hist: "desc",
+  range_position_pct: "asc",
+  wall_cost: "asc",
+  roi_pct: "desc",
+  est_daily_vol: "desc",
+  favorite: "desc",
+};
+
 interface Props {
   rows: UnifiedRow[];
   lang: Lang;
@@ -45,6 +70,43 @@ export const MarketTable: React.FC<Props> = ({
   onToggleFavorite,
 }) => {
   const t = dict[lang];
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  const handleSort = (key: SortKey) => {
+    if (sortKey !== key) {
+      setSortKey(key);
+      setSortDir(DEFAULT_DIR[key]);
+      return;
+    }
+    const firstDir = DEFAULT_DIR[key];
+    if (sortDir === firstDir) {
+      setSortDir(firstDir === "asc" ? "desc" : "asc");
+    } else {
+      // 3rd click resets to default ranking
+      setSortKey(null);
+    }
+  };
+
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return rows;
+    const copy = [...rows];
+    const mult = sortDir === "asc" ? 1 : -1;
+    copy.sort((a, b) => {
+      if (sortKey === "name") {
+        return a.name.localeCompare(b.name, lang === "ru" ? "ru" : "en") * mult;
+      }
+      if (sortKey === "favorite") {
+        const fa = favoriteIds.has(a.item_id) ? 1 : 0;
+        const fb = favoriteIds.has(b.item_id) ? 1 : 0;
+        return (fa - fb) * mult;
+      }
+      const va = Number(a[sortKey] ?? 0);
+      const vb = Number(b[sortKey] ?? 0);
+      return (va - vb) * mult;
+    });
+    return copy;
+  }, [rows, sortKey, sortDir, lang, favoriteIds]);
 
   const zoneLabel = (zone: string) => {
     if (zone === "ACCUMULATE") return t.zoneAccumulate;
@@ -52,55 +114,81 @@ export const MarketTable: React.FC<Props> = ({
     return t.zoneFair;
   };
 
+  const renderSortHeader = (
+    key: SortKey,
+    label: string,
+    align: "left" | "right" | "center",
+    tip?: string
+  ) => {
+    const active = sortKey === key;
+    const justify =
+      align === "right" ? "justify-end" : align === "center" ? "justify-center" : "justify-start";
+    return (
+      <div className={`inline-flex items-center gap-1 ${justify}`}>
+        <button
+          type="button"
+          onClick={() => handleSort(key)}
+          className={`inline-flex items-center gap-1 uppercase transition hover:text-indigo-200 ${
+            active ? "text-indigo-300 font-semibold" : "text-slate-400"
+          }`}
+        >
+          <span>{label}</span>
+          {active ? (
+            sortDir === "asc" ? (
+              <ArrowUp className="h-3 w-3 text-indigo-400" />
+            ) : (
+              <ArrowDown className="h-3 w-3 text-indigo-400" />
+            )
+          ) : (
+            <ArrowUpDown className="h-3 w-3 opacity-35" />
+          )}
+        </button>
+        {tip && <InfoTip text={tip} />}
+      </div>
+    );
+  };
+
   return (
     <div className="rounded-2xl border border-[#1f2536] bg-[#111520] overflow-x-auto">
       <table className="w-full text-left text-xs">
-        <thead className="border-b border-[#1f2536] bg-[#0e1118] text-[11px] uppercase text-slate-400">
+        <thead className="border-b border-[#1f2536] bg-[#0e1118] text-[11px] uppercase text-slate-400 select-none">
           <tr>
-            <th className="px-4 py-3">{t.colItem}</th>
+            <th className="px-4 py-3">{renderSortHeader("name", t.colItem, "left")}</th>
             <th className="px-3 py-3 text-right">
-              {t.colNowMin}
-              <InfoTip text={t.tipBuy} />
+              {renderSortHeader("current_min", t.colNowMin, "right", t.tipBuy)}
             </th>
             <th className="px-3 py-3 text-right">
-              {t.colTarget}
-              <InfoTip text={t.tipTarget} />
+              {renderSortHeader("target_price", t.colTarget, "right", t.tipTarget)}
             </th>
             <th className="px-3 py-3 text-right">
-              {t.colRange}
-              <InfoTip text={t.tipRange} />
+              {renderSortHeader("median_hist", t.colRange, "right", t.tipRange)}
             </th>
             <th className="px-3 py-3 w-36">
-              {t.colBandPos}
-              <InfoTip text={t.tipBandPos} />
+              {renderSortHeader("range_position_pct", t.colBandPos, "left", t.tipBandPos)}
             </th>
             <th className="px-3 py-3 text-right">
-              {t.colWall}
-              <InfoTip text={t.tipWall} />
+              {renderSortHeader("wall_cost", t.colWall, "right", t.tipWall)}
             </th>
             <th className="px-3 py-3 text-right">
-              {t.colRoi}
-              <InfoTip text={t.tipRoi} />
+              {renderSortHeader("roi_pct", t.colRoi, "right", t.tipRoi)}
             </th>
             <th className="px-3 py-3 text-right">
-              {t.colVol}
-              <InfoTip text={t.tipVol} />
+              {renderSortHeader("est_daily_vol", t.colVol, "right", t.tipVol)}
             </th>
             <th className="px-3 py-3 text-center">
-              {t.colFav}
-              <InfoTip text={t.tipFav} />
+              {renderSortHeader("favorite", t.colFav, "center", t.tipFav)}
             </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#1a2030]">
-          {rows.length === 0 ? (
+          {sortedRows.length === 0 ? (
             <tr>
               <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
                 {emptyText}
               </td>
             </tr>
           ) : (
-            rows.map((item) => {
+            sortedRows.map((item) => {
               const isFav = favoriteIds.has(item.item_id);
               const roi = Number(item.roi_pct || 0);
               return (
