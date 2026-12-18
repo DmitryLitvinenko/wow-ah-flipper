@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local data, secrets, and generated reports
+.env
+data/
+reports/
+.DS_Store
