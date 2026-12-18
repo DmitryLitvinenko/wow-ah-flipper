@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Calendar,
@@ -75,6 +75,10 @@ export default function App() {
     }
   }, [budget, minRoi, swingMinVol, swingOnlyDips, lang, sinceDate]);
 
+  const refreshRef = useRef(refreshAll);
+  refreshRef.current = refreshAll;
+  const lastSnapIdRef = useRef<number>(-1);
+
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
@@ -83,11 +87,21 @@ export default function App() {
     const es = new EventSource(`${api.baseUrl}/api/events`);
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
-    es.addEventListener("snapshot", () => {
-      refreshAll();
+    es.addEventListener("snapshot", (ev: MessageEvent) => {
+      try {
+        const nextStatus = JSON.parse(ev.data);
+        setStatus(nextStatus);
+        const nextId = Number(nextStatus?.latest_id || 0);
+        if (lastSnapIdRef.current !== -1 && nextId !== lastSnapIdRef.current) {
+          refreshRef.current();
+        }
+        lastSnapIdRef.current = nextId;
+      } catch {
+        refreshRef.current();
+      }
     });
     return () => es.close();
-  }, [refreshAll]);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -97,26 +111,38 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const handleLaunchConsole = async () => {
-    try {
-      const res = await api.launchWatchConsole(4);
-      if (res.ok) {
-        notify("Terminal: cli.py watch --analyze --minute 4");
-        setTimeout(() => api.getStatus().then(setStatus), 1500);
-      } else {
-        notify(`Launch failed: ${res.error}`);
-      }
-    } catch (err: any) {
-      notify(`Launch failed: ${err.message}`);
-    }
-  };
+  const [togglingWatch, setTogglingWatch] = useState(false);
 
-  const handleToggleAutoWatch = async () => {
-    const next = !status?.auto_watch_enabled;
-    const res = await api.setAutoWatch(next);
-    const freshStatus = await api.getStatus();
-    setStatus(freshStatus);
-    notify(res.auto_watch_enabled ? t.autoWatchOn : t.autoWatchOff);
+  const handleToggleConsole = async () => {
+    setTogglingWatch(true);
+    try {
+      if (status?.watch_running) {
+        const res = await api.stopWatchConsole();
+        if (res.ok) {
+          notify(t.launchConsole);
+        } else {
+          notify(`Stop failed: ${res.error}`);
+        }
+      } else {
+        const res = await api.launchWatchConsole(4);
+        if (res.ok) {
+          notify("Terminal: cli.py watch --analyze --minute 4");
+        } else {
+          notify(`Launch failed: ${res.error}`);
+        }
+      }
+      setTimeout(async () => {
+        try {
+          const fresh = await api.getStatus();
+          setStatus(fresh);
+        } finally {
+          setTogglingWatch(false);
+        }
+      }, 1200);
+    } catch (err: any) {
+      notify(`Console error: ${err.message}`);
+      setTogglingWatch(false);
+    }
   };
 
   const handleCollectNow = async () => {
@@ -137,7 +163,7 @@ export default function App() {
   };
 
   const dbUsagePct = status?.db_usage_pct || 0;
-  const autoOn = Boolean(status?.auto_watch_enabled);
+  const watchOn = Boolean(status?.watch_running);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0b0d12] text-slate-100">
@@ -163,7 +189,7 @@ export default function App() {
               id: "console",
               label: t.navConsole,
               icon: Terminal,
-              dot: status?.watch_running || autoOn,
+              dot: watchOn,
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -276,31 +302,24 @@ export default function App() {
               ))}
             </div>
 
-            {/* Bright Green Auto-Collect Button */}
+            {/* Single Start/Stop Watch Console Toggle Button */}
             <button
-              onClick={handleToggleAutoWatch}
-              className={`flex items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition ${
-                autoOn
+              onClick={handleToggleConsole}
+              disabled={togglingWatch}
+              className={`flex items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                watchOn
                   ? "border-emerald-400 bg-emerald-500 text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.45)] hover:bg-emerald-400"
                   : "border-[#262d40] bg-[#151a27] text-slate-300 hover:bg-[#1c2335]"
               }`}
-              title={t.autoWatchExplain}
+              title={t.consoleExplain}
             >
               <span
                 className={`h-2 w-2 rounded-full ${
-                  autoOn ? "bg-slate-950 animate-pulse" : "bg-slate-500"
+                  watchOn ? "bg-slate-950 animate-pulse" : "bg-slate-500"
                 }`}
               />
               <Power className="h-3.5 w-3.5" />
-              {autoOn ? t.autoWatchOn : t.autoWatchOff}
-            </button>
-
-            <button
-              onClick={handleLaunchConsole}
-              className="flex items-center gap-1.5 rounded-xl border border-[#262d40] bg-[#151a27] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1c2335] transition"
-            >
-              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-              {t.launchConsole}
+              {watchOn ? t.stopConsole : t.launchConsole}
             </button>
 
             <button
@@ -604,51 +623,34 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-5">
                 <div className="flex items-center gap-3">
                   <Activity
-                    className={`h-5 w-5 ${
-                      status?.watch_running || autoOn ? "text-emerald-400" : "text-slate-500"
-                    }`}
+                    className={`h-5 w-5 ${watchOn ? "text-emerald-400" : "text-slate-500"}`}
                   />
                   <div>
                     <div className="text-sm font-semibold text-white flex items-center gap-2">
                       <span>
                         {t.consoleTitle}{" "}
-                        {status?.watch_running ? (
+                        {watchOn ? (
                           <span className="text-emerald-400">{t.consoleRunning}</span>
                         ) : (
                           <span className="text-amber-300">{t.consoleStopped}</span>
                         )}
                       </span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                          autoOn
-                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                            : "bg-slate-800 text-slate-400 border border-slate-700"
-                        }`}
-                      >
-                        {autoOn ? t.autoWatchOn : t.autoWatchOff}
-                      </span>
                     </div>
-                    <div className="mt-0.5 text-xs text-slate-400">{t.autoWatchExplain}</div>
+                    <div className="mt-0.5 text-xs text-slate-400">{t.consoleExplain}</div>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
-                    onClick={handleToggleAutoWatch}
-                    className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold border transition ${
-                      autoOn
+                    onClick={handleToggleConsole}
+                    disabled={togglingWatch}
+                    className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold border transition disabled:opacity-60 ${
+                      watchOn
                         ? "border-emerald-400 bg-emerald-500 text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.45)] hover:bg-emerald-400"
                         : "border-[#262d40] bg-[#171c2b] text-slate-200 hover:bg-[#1f263a]"
                     }`}
                   >
                     <Power className="h-4 w-4" />
-                    {autoOn ? t.autoWatchOn : t.autoWatchOff}
-                  </button>
-                  <button
-                    onClick={handleLaunchConsole}
-                    className="flex items-center gap-2 rounded-xl border border-[#262d40] bg-[#171c2b] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[#1f263a]"
-                  >
-                    <Terminal className="h-4 w-4 text-emerald-400" />
-                    {t.openTerminalBtn}
+                    {watchOn ? t.stopConsole : t.launchConsole}
                   </button>
                   <button
                     onClick={handleCollectNow}

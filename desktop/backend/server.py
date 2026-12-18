@@ -59,8 +59,6 @@ class FlipperService:
     self._cache_lock = threading.Lock()
     self._history_cache: dict[tuple[int, str], Any] = {}
     self._swings_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-    self.auto_watch_enabled = False
-    self._auto_watch_thread: threading.Thread | None = None
 
   def _resolve_locales_safe(self, item_ids: list[int], lang: str) -> dict[int, dict[str, Any]]:
     """Fetch locales from SQLite and opportunistically resolve missing names via Wowhead."""
@@ -146,7 +144,6 @@ class FlipperService:
       "db_usage_pct": db_usage_pct,
       "db_warning": db_size_mb >= MAX_DB_SIZE_MB * 0.85,
       "watch_running": watch_running,
-      "auto_watch_enabled": self.auto_watch_enabled,
       "watch_log_tail": log_lines,
       **meta,
     }
@@ -160,31 +157,6 @@ class FlipperService:
         fh.write(f"[{ts}] {message}\n")
     except OSError:
       pass
-
-  def set_auto_watch(self, enabled: bool) -> dict[str, Any]:
-    prev = self.auto_watch_enabled
-    self.auto_watch_enabled = bool(enabled)
-    if self.auto_watch_enabled != prev:
-      state = "ENABLED (hourly at :04)" if self.auto_watch_enabled else "DISABLED"
-      self._append_watch_log(f"[Desktop Auto-Collect] {state}")
-    if self.auto_watch_enabled and (self._auto_watch_thread is None or not self._auto_watch_thread.is_alive()):
-      self._auto_watch_thread = threading.Thread(target=self._auto_watch_loop, daemon=True)
-      self._auto_watch_thread.start()
-    return {"ok": True, "auto_watch_enabled": self.auto_watch_enabled}
-
-  def _auto_watch_loop(self) -> None:
-    last_hour = -1
-    while self.auto_watch_enabled:
-      now = datetime.now()
-      if now.minute >= 4 and now.hour != last_hour:
-        last_hour = now.hour
-        self._append_watch_log("[Desktop Auto-Collect] Running hourly Blizzard API collect...")
-        res = self.trigger_collect_now(source="Auto-Collect")
-        if res.get("ok"):
-          self._append_watch_log("[Desktop Auto-Collect] Collect finished OK.")
-        else:
-          self._append_watch_log(f"[Desktop Auto-Collect] Collect skipped/error: {res.get('error') or 'non-zero'}")
-      time.sleep(20)
 
   def get_scanner(
     self,
@@ -219,8 +191,8 @@ class FlipperService:
 
     all_ids = list({o.item_id for o in opps} | {p.item_id for p in peaks})
     locales = self._resolve_locales_safe(all_ids, lang)
-    attach_localization(opps, locales)
-    attach_sell_peak_localization(peaks, locales)
+    opps = attach_localization(opps, locales)
+    peaks = attach_sell_peak_localization(peaks, locales)
 
     auctionator_str = build_auctionator_import_string("AHFlipperV2", opps)
     return {
@@ -381,14 +353,26 @@ class FlipperService:
 
   def launch_watch_console(self, minute: int = 4) -> dict[str, Any]:
     """Open macOS Terminal.app running the foreground cli.py watch loop."""
+    if self.get_status().get("watch_running"):
+      return {"ok": True, "already_running": True, "message": "cli.py watch is already running"}
     cmd = f"cd '{ROOT_DIR}' && python3 cli.py watch --analyze --minute {int(minute)}"
     escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
     applescript = f'tell application "Terminal"\nactivate\ndo script "{escaped}"\nend tell'
     try:
       subprocess.run(["osascript", "-e", applescript], check=True, capture_output=True, text=True, timeout=5)
+      self._append_watch_log(f"[Desktop] Watch console STARTED (minute :{int(minute):02d})")
       return {"ok": True, "command": cmd, "message": "Launched Terminal.app with cli.py watch"}
     except Exception as exc:
       return {"ok": False, "command": cmd, "error": str(exc)}
+
+  def stop_watch_console(self) -> dict[str, Any]:
+    """Stop any running foreground cli.py watch process cleanly via SIGTERM."""
+    try:
+      subprocess.run(["pkill", "-TERM", "-f", "cli.py watch"], capture_output=True, text=True, timeout=5)
+      self._append_watch_log("[Desktop] Watch console STOPPED")
+      return {"ok": True, "message": "Stopped cli.py watch"}
+    except Exception as exc:
+      return {"ok": False, "error": str(exc)}
 
   def trigger_collect_now(self, source: str = "Manual") -> dict[str, Any]:
     """Run one-shot cli.py collect with file lock to avoid clashing with watch."""
@@ -599,8 +583,8 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         minute = int(data.get("minute") or 4)
         self._send_json(SERVICE.launch_watch_console(minute=minute))
         return
-      if path == "/api/auto-watch":
-        self._send_json(SERVICE.set_auto_watch(bool(data.get("enabled"))))
+      if path == "/api/console/stop-watch":
+        self._send_json(SERVICE.stop_watch_console())
         return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())
@@ -635,20 +619,24 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
     self.send_header("Connection", "keep-alive")
     self.end_headers()
 
-    last_snap = -1
+    last_sig: tuple[int, bool, int] | None = None
     try:
       while True:
         status = SERVICE.get_status()
-        cur_snap = int(status.get("latest_id") or 0)
-        if cur_snap != last_snap:
-          last_snap = cur_snap
+        sig = (
+          int(status.get("latest_id") or 0),
+          bool(status.get("watch_running")),
+          len(status.get("watch_log_tail") or []),
+        )
+        if sig != last_sig:
+          last_sig = sig
           msg = f"event: snapshot\ndata: {json.dumps(status, ensure_ascii=False)}\n\n"
           self.wfile.write(msg.encode("utf-8"))
           self.wfile.flush()
         else:
           self.wfile.write(b": heartbeat\n\n")
           self.wfile.flush()
-        time.sleep(5)
+        time.sleep(3)
     except (BrokenPipeError, ConnectionResetError, OSError):
       return
 
@@ -672,8 +660,13 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
     self.wfile.write(body)
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+  allow_reuse_address = True
+  daemon_threads = True
+
+
 def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
-  server = ThreadingHTTPServer((host, port), FlipperHTTPHandler)
+  server = ReusableThreadingHTTPServer((host, port), FlipperHTTPHandler)
   print(f"AH Flipper Desktop API v{__version__} listening on http://{host}:{port}", flush=True)
   try:
     server.serve_forever()

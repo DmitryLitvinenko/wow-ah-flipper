@@ -82,10 +82,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ minute }),
     }),
-  setAutoWatch: (enabled: boolean) =>
-    req<any>("/api/auto-watch", {
+  stopWatchConsole: () =>
+    req<any>("/api/console/stop-watch", {
       method: "POST",
-      body: JSON.stringify({ enabled }),
+      body: "{}",
     }),
   collectNow: () => req<any>("/api/collect", { method: "POST", body: "{}" }),
 };
