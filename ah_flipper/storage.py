@@ -497,39 +497,63 @@ class MarketStorage:
     lang: str = "ru",
     limit: int = 30,
   ) -> list[dict[str, Any]]:
+    """Unicode-aware (Cyrillic-safe) multi-word search & popular suggestions."""
     q = query.strip()
     with self._connect() as conn:
-      if not q:
-        rows = conn.execute(
-          """
-          SELECT item_id, name, vendor_price
-          FROM item_locales
-          WHERE lang = ?
-          ORDER BY updated_at DESC LIMIT ?
-          """,
-          (lang, limit),
-        ).fetchall()
-      elif q.isdigit():
-        rows = conn.execute(
-          """
-          SELECT item_id, name, vendor_price
-          FROM item_locales
-          WHERE lang = ? AND (item_id = ? OR CAST(item_id AS TEXT) LIKE ?)
-          LIMIT ?
-          """,
-          (lang, int(q), f"%{q}%", limit),
-        ).fetchall()
-      else:
-        rows = conn.execute(
-          """
-          SELECT item_id, name, vendor_price
-          FROM item_locales
-          WHERE lang = ? AND LOWER(name) LIKE LOWER(?)
-          ORDER BY LENGTH(name) ASC LIMIT ?
-          """,
-          (lang, f"%{q}%", limit),
-        ).fetchall()
-    return [dict(r) for r in rows]
+      latest_snap = conn.execute(
+        "SELECT MAX(id) AS sid FROM snapshots WHERE source_type = 'commodities'"
+      ).fetchone()
+      latest_sid = int(latest_snap["sid"]) if latest_snap and latest_snap["sid"] else 0
+
+      rows = conn.execute(
+        """
+        SELECT l.item_id,
+               l.name,
+               COALESCE(m.sell_price, l.vendor_price) AS vendor_price,
+               COALESCE(m.icon_url, '') AS icon_url,
+               COALESCE(m.quality, 'COMMON') AS quality,
+               COALESCE(o.total_qty, 0) AS market_qty,
+               COALESCE(o.listings, 0) AS market_listings
+        FROM item_locales l
+        LEFT JOIN item_meta m ON m.item_id = l.item_id
+        LEFT JOIN orderbook o ON o.item_id = l.item_id AND o.snapshot_id = ?
+        WHERE l.lang = ?
+        """,
+        (latest_sid, lang),
+      ).fetchall()
+
+    items = [dict(r) for r in rows]
+    if not q:
+      # Popular suggestions: actively traded items (prefer 1c deposit & high listings)
+      items.sort(
+        key=lambda r: (
+          0 if (r["vendor_price"] is None or int(r["vendor_price"]) == 0) else 1,
+          -int(r["market_listings"]),
+          -int(r["market_qty"]),
+          len(str(r["name"])),
+        )
+      )
+      return items[:limit]
+
+    q_norm = q.replace("ё", "е").replace("Ё", "е").casefold()
+    tokens = [t for t in q_norm.split() if t]
+
+    scored: list[tuple[int, int, int, dict[str, Any]]] = []
+    for r in items:
+      iid_str = str(r["item_id"])
+      name_norm = str(r["name"]).replace("ё", "е").replace("Ё", "е").casefold()
+      if all((tok in name_norm or tok in iid_str) for tok in tokens):
+        # Rank: exact ID/prefix > full substring > token match, then market activity & length
+        if iid_str == q or name_norm.startswith(q_norm):
+          rank = 0
+        elif q_norm in name_norm:
+          rank = 1
+        else:
+          rank = 2
+        scored.append((rank, -int(r["market_listings"]), len(name_norm), r))
+
+    scored.sort(key=lambda x: (x[0], x[1], x[2]))
+    return [x[3] for x in scored[:limit]]
 
   def list_watchlist(self) -> list[dict[str, Any]]:
     with self._connect() as conn:

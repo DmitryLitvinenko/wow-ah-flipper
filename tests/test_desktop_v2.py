@@ -334,6 +334,41 @@ class TestDesktopV2Features(unittest.TestCase):
     self.assertEqual(ins_en["quality"], "RARE")
     self.assertTrue(ins_en["icon_url"].endswith("134328.jpg"))
 
+  def test_cyrillic_case_insensitive_and_multiword_search(self) -> None:
+    # Capitalized Cyrillic 'Я' must match lowercase 'я' inside 'Перехваченный ящик...'
+    self.storage.save_item_locales(
+      "ru",
+      {1004: {"name": "Перехваченный ящик: текстиль искусника", "vendor_price": 0}},
+    )
+    res_caps = self.storage.search_items("Ящик: текстиль искусника", lang="ru")
+    self.assertEqual([r["item_id"] for r in res_caps], [1004])
+
+    # Multi-word non-contiguous tokens must also match
+    res_tokens = self.storage.search_items("ящик искусника", lang="ru")
+    self.assertEqual([r["item_id"] for r in res_tokens], [1004])
+
+  def test_empty_search_returns_suggestions_with_meta(self) -> None:
+    self.storage.save_item_meta(
+      [
+        {
+          "item_id": 1001,
+          "name_ru": "Запечатанное задание искусника",
+          "name_en": "Sealed Artisan's Writ",
+          "quality": "RARE",
+          "item_class_ru": "Расходуемые",
+          "item_class_en": "Consumable",
+          "sell_price": 0,
+          "icon_url": "https://render.worldofwarcraft.com/forever-eu/icons/56/134328.jpg",
+        }
+      ]
+    )
+    suggestions = self.svc.search_items_enriched("", lang="ru", limit=10)
+    self.assertGreaterEqual(len(suggestions), 1)
+    by_id = {x["item_id"]: x for x in suggestions}
+    self.assertIn(1001, by_id)
+    self.assertTrue(by_id[1001]["icon_url"].endswith("134328.jpg"))
+    self.assertEqual(by_id[1001]["quality"], "RARE")
+
 
 if __name__ == "__main__":
   unittest.main()

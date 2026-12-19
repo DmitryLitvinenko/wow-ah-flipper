@@ -53,6 +53,7 @@ export default function App() {
   const [sinceIndex, setSinceIndex] = useState<number>(0);
 
   const [favQuery, setFavQuery] = useState("");
+  const [favFocused, setFavFocused] = useState(false);
   const [favSearchResults, setFavSearchResults] = useState<any[]>([]);
 
   const [inspectItemId, setInspectItemId] = useState<number | null>(null);
@@ -129,9 +130,10 @@ export default function App() {
     return () => es.close();
   }, []);
 
-  // Favorites live search
+  // Favorites live search + popular suggestions on focus
   useEffect(() => {
-    if (!favQuery.trim()) {
+    if (tab !== "favorites") return;
+    if (!favFocused && !favQuery.trim()) {
       setFavSearchResults([]);
       return;
     }
@@ -143,12 +145,12 @@ export default function App() {
       } catch {
         if (active) setFavSearchResults([]);
       }
-    }, 150);
+    }, favQuery.trim() ? 120 : 0);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [favQuery, lang]);
+  }, [tab, favQuery, favFocused, lang]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -613,19 +615,26 @@ export default function App() {
                   <p className="text-xs text-slate-400">{t.favoritesSub}</p>
                 </div>
 
-                {/* Inline Search Box */}
+                {/* Inline Search Box with Suggestions */}
                 <div className="relative">
-                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262d40] bg-[#0b0d12] px-3 py-2">
+                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262d40] bg-[#0b0d12] px-3 py-2 focus-within:border-indigo-500/50">
                     <Search className="h-4 w-4 text-slate-400" />
                     <input
                       value={favQuery}
+                      onFocus={() => setFavFocused(true)}
+                      onBlur={() => setTimeout(() => setFavFocused(false), 180)}
                       onChange={(e) => setFavQuery(e.target.value)}
                       placeholder={t.favoritesSearchPlaceholder}
                       className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 outline-none"
                     />
                   </div>
-                  {favQuery.trim() && (
-                    <div className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-[#262d40] bg-[#0e1118] divide-y divide-[#1a2030]">
+                  {(favFocused || favQuery.trim()) && (
+                    <div className="mt-2 max-h-64 overflow-y-auto rounded-xl border border-[#262d40] bg-[#0e1118] divide-y divide-[#1a2030]">
+                      {!favQuery.trim() && favSearchResults.length > 0 && (
+                        <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-slate-500 bg-[#0b0e15]">
+                          {t.favoritesSuggestions}
+                        </div>
+                      )}
                       {favSearchResults.length === 0 ? (
                         <div className="p-3 text-center text-xs text-slate-500">
                           {t.noSearchMatches}
@@ -636,25 +645,33 @@ export default function App() {
                           return (
                             <div
                               key={item.item_id}
+                              onMouseDown={(e) => e.preventDefault()}
                               className="flex items-center justify-between px-3 py-2 text-xs hover:bg-[#171c2b]"
                             >
                               <button
                                 onClick={() => setInspectItemId(item.item_id)}
-                                className="flex items-center gap-2 text-left text-slate-100"
+                                className="flex items-center gap-2 text-left text-slate-100 min-w-0"
                               >
-                                <span className="font-medium">{item.name}</span>
-                                <span className="font-mono text-[11px] text-slate-500">
+                                {item.icon_url && (
+                                  <img
+                                    src={item.icon_url}
+                                    alt=""
+                                    className="h-5 w-5 shrink-0 rounded border border-slate-600/50 object-cover"
+                                  />
+                                )}
+                                <span className="font-medium truncate">{item.name}</span>
+                                <span className="font-mono text-[11px] text-slate-500 shrink-0">
                                   #{item.item_id}
                                 </span>
                                 {(!item.vendor_price || item.vendor_price === 0) && (
-                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300 shrink-0">
                                     {t.badge1c}
                                   </span>
                                 )}
                               </button>
                               <button
                                 onClick={() => handleToggleFavorite(item.item_id)}
-                                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium ${
+                                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium shrink-0 ${
                                   isFav
                                     ? "bg-amber-500/20 text-amber-300"
                                     : "bg-indigo-600 text-white hover:bg-indigo-500"
