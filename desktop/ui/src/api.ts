@@ -38,6 +38,8 @@ export const api = {
     req<any>(
       `/api/swings?min_vol=${encodeURIComponent(minVol)}&min_roi=${encodeURIComponent(minRoi)}&lang=${lang}${qSince(since)}`
     ),
+  getAnomalies: (budget: number, lang: Lang, since: string) =>
+    req<any>(`/api/anomalies?budget=${encodeURIComponent(budget)}&lang=${lang}${qSince(since)}`),
   getWatchlist: (lang: Lang, since: string) =>
     req<any>(`/api/watchlist?lang=${lang}${qSince(since)}`),
   upsertWatchlist: (payload: {

@@ -432,3 +432,162 @@ def scan_1c_deposit_swings(
 
   results.sort(key=lambda x: (x["range_position_pct"] > 30.0, -x["score"], -x["est_daily_vol"]))
   return results[:limit]
+
+
+def scan_anomalies(
+  storage: MarketStorage,
+  region: str,
+  ruleset_id: int,
+  house_id: int,
+  budget_copper: int = 830000,
+  lang: str = "ru",
+  blacklisted_ids: set[int] | None = None,
+  since_iso: str | None = None,
+  limit: int = 80,
+) -> list[dict[str, Any]]:
+  """Detect 4 deterministic market anomalies: BELOW_VENDOR, SUPPLY_DRAIN, AIR_POCKET, PUMP."""
+  muted = blacklisted_ids or set()
+  meta = storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+  latest_id = int(meta["latest_id"])
+  if latest_id <= 0:
+    return []
+
+  with storage._connect() as conn:
+    candidates = conn.execute(
+      """
+      SELECT o.item_id,
+             COALESCE(l_req.name, m.name_ru, m.name_en, l_any.name) AS name,
+             COALESCE(m.sell_price, l_req.vendor_price, l_any.vendor_price) AS vendor_price,
+             o.min_unit, o.qty_at_min, o.p10_unit, o.p25_unit, o.median_unit,
+             o.reset_cost_to_p10, o.reset_qty_to_p10, o.total_qty, o.listings
+      FROM orderbook o
+      LEFT JOIN item_meta m ON m.item_id = o.item_id
+      LEFT JOIN item_locales l_req ON l_req.item_id = o.item_id AND l_req.lang = ?
+      LEFT JOIN (
+        SELECT item_id, MIN(name) AS name, MAX(vendor_price) AS vendor_price
+        FROM item_locales GROUP BY item_id
+      ) l_any ON l_any.item_id = o.item_id
+      WHERE o.snapshot_id = ?
+        AND o.listings >= 12
+        AND o.total_qty >= 30
+      """,
+      (lang, latest_id),
+    ).fetchall()
+
+  # Priority ordering for sorting
+  priority_order = {"BELOW_VENDOR": 0, "SUPPLY_DRAIN": 1, "AIR_POCKET": 2, "PUMP": 3}
+  max_air_wall = max(50000, int(budget_copper * 0.25))
+  results: list[dict[str, Any]] = []
+
+  for row in candidates:
+    iid = int(row["item_id"])
+    if iid in muted:
+      continue
+    series = storage.get_item_series(
+      iid, region, ruleset_id, house_id, limit=240, since_iso=since_iso
+    )
+    if len(series) < 8:
+      continue
+
+    stats = compute_troll_filtered_stats(series)
+    raw_min = int(row["min_unit"])
+    qty_at_min = int(row["qty_at_min"])
+    cur_p10 = int(row["p10_unit"])
+    cur_p25 = int(row["p25_unit"] or cur_p10)
+    vendor_price = row["vendor_price"]
+    cur_qty = int(row["total_qty"])
+    med_hist = stats["median_hist"]
+    est_vol = stats["est_daily_vol"]
+    wall_cost = stats["wall_cost"]
+
+    anomaly_type = ""
+    anomaly_metric = ""
+    target_price = med_hist
+    roi_pct = stats["roi_to_med_pct"]
+    score = 0.0
+
+    # 1. BELOW_VENDOR: zero-risk arbitrage (>= 5% discount and >= 50c below NPC)
+    if (
+      vendor_price
+      and int(vendor_price) > 0
+      and 0 < raw_min <= int(vendor_price * 0.95)
+      and (int(vendor_price) - raw_min) >= 50
+      and qty_at_min >= 5
+    ):
+      vp = int(vendor_price)
+      disc = round((1.0 - raw_min / vp) * 100.0, 1)
+      anomaly_type = "BELOW_VENDOR"
+      anomaly_metric = f"-{disc:.0f}% NPC"
+      target_price = max(vp, med_hist)
+      roi_pct = round(((target_price * 0.95) - raw_min) / raw_min * 100.0, 1)
+      score = 1000.0 + roi_pct
+
+    # 2. SUPPLY_DRAIN: sharp 1-3h supply drop while price hasn't spiked yet
+    if not anomaly_type and len(series) >= 4 and est_vol >= 250:
+      prev_qtys = [int(s["total_qty"]) for s in series[-4:-1]]
+      peak_prev_qty = max(prev_qtys) if prev_qtys else 0
+      if peak_prev_qty >= 100:
+        drop_pct = (peak_prev_qty - cur_qty) / peak_prev_qty * 100.0
+        if drop_pct >= 45.0 and stats["current_min"] <= max(stats["p75_hist"], med_hist):
+          anomaly_type = "SUPPLY_DRAIN"
+          anomaly_metric = f"-{drop_pct:.0f}% qty"
+          target_price = max(stats["p75_hist"], med_hist)
+          cur_m = max(1, stats["current_min"])
+          roi_pct = round(((target_price * 0.95) - cur_m) / cur_m * 100.0, 1)
+          score = 500.0 + drop_pct
+
+    # 3. AIR_POCKET: huge p10 -> p25 gap with cheap wall clear
+    if (
+      not anomaly_type
+      and cur_p10 > 0
+      and cur_p25 >= int(cur_p10 * 1.75)
+      and 0 < wall_cost <= max_air_wall
+      and est_vol >= 150
+    ):
+      gap_x = cur_p25 / cur_p10
+      anomaly_type = "AIR_POCKET"
+      anomaly_metric = f"{gap_x:.1f}x gap"
+      target_price = cur_p25
+      cur_m = max(1, stats["current_min"])
+      roi_pct = round(((target_price * 0.95) - cur_m) / cur_m * 100.0, 1)
+      score = 300.0 + gap_x * 20.0
+
+    # 4. PUMP: price surged >= 1.85x median (sell peak alert!)
+    if not anomaly_type and med_hist > 0 and stats["current_min"] >= int(med_hist * 1.85) and est_vol >= 150:
+      prem = (stats["current_min"] / med_hist - 1.0) * 100.0
+      anomaly_type = "PUMP"
+      anomaly_metric = f"+{prem:.0f}%"
+      target_price = stats["current_min"]
+      roi_pct = round(prem, 1)
+      score = 100.0 + prem
+
+    if not anomaly_type:
+      continue
+
+    results.append(
+      {
+        "item_id": iid,
+        "name": str(row["name"] or f"Item #{iid}"),
+        "vendor_price": vendor_price,
+        "is_1c_deposit": not vendor_price or int(vendor_price) <= 0,
+        "qty_at_min": qty_at_min,
+        "target_price": target_price,
+        "roi_pct": roi_pct,
+        "anomaly_type": anomaly_type,
+        "anomaly_metric": anomaly_metric,
+        "score": round(score, 1),
+        **stats,
+        "current_min": raw_min if anomaly_type == "BELOW_VENDOR" else stats["current_min"],
+      }
+    )
+
+  results.sort(key=lambda x: (priority_order.get(x["anomaly_type"], 9), -x["score"]))
+  # Keep balanced top 25 per anomaly type so no single type crowds out others
+  balanced: list[dict[str, Any]] = []
+  per_type: dict[str, int] = {}
+  for r in results:
+    t = r["anomaly_type"]
+    if per_type.get(t, 0) < 25:
+      per_type[t] = per_type.get(t, 0) + 1
+      balanced.append(r)
+  return balanced[:limit]

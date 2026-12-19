@@ -28,6 +28,8 @@ export interface UnifiedRow {
   flip_type?: string;
   recommended_qty?: number;
   total_cost?: number;
+  anomaly_type?: string;
+  anomaly_metric?: string;
 }
 
 const QUALITY_TEXT: Record<string, string> = {
@@ -328,6 +330,28 @@ export const MarketTable: React.FC<Props> = ({
                                 }`}
                               >
                                 {item.confidence}
+                              </span>
+                            )}
+                            {item.anomaly_type && (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold border ${
+                                  item.anomaly_type === "BELOW_VENDOR"
+                                    ? "bg-emerald-500/20 text-emerald-200 border-emerald-500/40"
+                                    : item.anomaly_type === "SUPPLY_DRAIN"
+                                      ? "bg-amber-500/20 text-amber-200 border-amber-500/40"
+                                      : item.anomaly_type === "AIR_POCKET"
+                                        ? "bg-sky-500/20 text-sky-200 border-sky-500/40"
+                                        : "bg-rose-500/20 text-rose-200 border-rose-500/40"
+                                }`}
+                              >
+                                {item.anomaly_type === "BELOW_VENDOR"
+                                  ? t.anomBelowVendor
+                                  : item.anomaly_type === "SUPPLY_DRAIN"
+                                    ? t.anomSupplyDrain
+                                    : item.anomaly_type === "AIR_POCKET"
+                                      ? t.anomAirPocket
+                                      : t.anomPump}
+                                {item.anomaly_metric ? ` ${item.anomaly_metric}` : ""}
                               </span>
                             )}
                           </div>

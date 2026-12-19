@@ -32,6 +32,7 @@ from ah_flipper.analytics import (
   compute_heatmap,
   compute_troll_filtered_stats,
   scan_1c_deposit_swings,
+  scan_anomalies,
 )
 from ah_flipper.blizzard_api import BlizzardForeverClient
 from ah_flipper.config import load_blizzard_settings
@@ -385,6 +386,42 @@ class FlipperService:
       "items": cached,
     }
 
+  def get_anomalies(
+    self,
+    budget_gold: float = 83.0,
+    lang: str = "ru",
+    since_iso: str | None = None,
+  ) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+    snap_id = int(meta["latest_id"])
+    muted_ids = self.storage.get_active_blacklisted_ids()
+    rows = scan_anomalies(
+      storage=self.storage,
+      region=region,
+      ruleset_id=ruleset_id,
+      house_id=house_id,
+      budget_copper=int(round(budget_gold * 10000)),
+      lang=lang,
+      blacklisted_ids=muted_ids,
+      since_iso=since_iso,
+      limit=80,
+    )
+    meta_map = self._ensure_item_meta([int(r["item_id"]) for r in rows], sync_limit=15)
+    for r in rows:
+      self._apply_meta(r, meta_map, lang)
+    counts = {"BELOW_VENDOR": 0, "SUPPLY_DRAIN": 0, "AIR_POCKET": 0, "PUMP": 0}
+    for r in rows:
+      atype = r.get("anomaly_type", "")
+      if atype in counts:
+        counts[atype] += 1
+    return {
+      "snapshot_id": snap_id,
+      "count": len(rows),
+      "counts": counts,
+      "items": rows,
+    }
+
   def get_watchlist_enriched(self, lang: str = "ru", since_iso: str | None = None) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
     entries = self.storage.list_watchlist()
@@ -672,6 +709,16 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
           SERVICE.get_1c_swings(
             min_daily_vol=q_int("min_vol", 100),
             min_roi=q_float("min_roi", -100.0),
+            lang=q_str("lang", "ru"),
+            since_iso=since,
+          )
+        )
+        return
+      if path == "/api/anomalies":
+        since = q_str("since", "") or None
+        self._send_json(
+          SERVICE.get_anomalies(
+            budget_gold=q_float("budget", 83.0),
             lang=q_str("lang", "ru"),
             since_iso=since,
           )

@@ -11,6 +11,7 @@ import {
   Search,
   Sparkles,
   Star,
+  Zap,
 } from "lucide-react";
 import { api } from "./api";
 import { formatLocalTime } from "./format";
@@ -19,7 +20,7 @@ import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
 import { MarketTable } from "./components/MarketTable";
 
-type Tab = "scanner" | "swings" | "favorites";
+type Tab = "scanner" | "swings" | "anomalies" | "favorites";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -41,7 +42,9 @@ export default function App() {
   const [status, setStatus] = useState<any>(null);
   const [scanner, setScanner] = useState<any>(null);
   const [swings, setSwings] = useState<any>(null);
+  const [anomalies, setAnomalies] = useState<any>(null);
   const [favorites, setFavorites] = useState<any>(null);
+  const [anomFilter, setAnomFilter] = useState<string>("");
 
   const [budget, setBudget] = useState<number>(83);
   const [minRoi, setMinRoi] = useState<number>(12);
@@ -74,16 +77,18 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     const seq = ++reqSeqRef.current;
     try {
-      const [st, sc, sw, fav] = await Promise.all([
+      const [st, sc, sw, an, fav] = await Promise.all([
         api.getStatus(),
         api.getScanner(budget, minRoi, lang, sinceDate),
         api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate),
+        api.getAnomalies(budget, lang, sinceDate),
         api.getWatchlist(lang, sinceDate),
       ]);
       if (seq !== reqSeqRef.current) return;
       setStatus(st);
       setScanner(sc);
       setSwings(sw);
+      setAnomalies(an);
       setFavorites(fav);
     } catch (err: any) {
       if (seq !== reqSeqRef.current) return;
@@ -253,6 +258,11 @@ export default function App() {
     [scanner?.opportunities, minRoi]
   );
 
+  const filteredAnomalies = useMemo(() => {
+    const rows = anomalies?.items || [];
+    return anomFilter ? rows.filter((r: any) => r.anomaly_type === anomFilter) : rows;
+  }, [anomalies?.items, anomFilter]);
+
   if (appState === "stopped" || appState === "restarting") {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#0b0d12] text-slate-100 p-6 text-center">
@@ -294,6 +304,7 @@ export default function App() {
           {[
             { id: "scanner", label: t.navScanner, icon: Sparkles, count: filteredOpps.length },
             { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
+            { id: "anomalies", label: t.navAnomalies, icon: Zap, count: anomalies?.count },
             { id: "favorites", label: t.navFavorites, icon: Star, count: favorites?.count },
           ].map((item) => {
             const Icon = item.icon;
@@ -546,7 +557,52 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 3: FAVORITES WITH SEARCH */}
+          {/* TAB 3: ANOMALIES */}
+          {tab === "anomalies" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    {t.anomaliesTitle} ({filteredAnomalies.length})
+                  </h2>
+                  <p className="text-xs text-slate-400">{t.anomaliesSub}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {[
+                    { id: "", label: t.anomAll, count: anomalies?.count || 0 },
+                    { id: "BELOW_VENDOR", label: t.anomBelowVendor, count: anomalies?.counts?.BELOW_VENDOR || 0 },
+                    { id: "SUPPLY_DRAIN", label: t.anomSupplyDrain, count: anomalies?.counts?.SUPPLY_DRAIN || 0 },
+                    { id: "AIR_POCKET", label: t.anomAirPocket, count: anomalies?.counts?.AIR_POCKET || 0 },
+                    { id: "PUMP", label: t.anomPump, count: anomalies?.counts?.PUMP || 0 },
+                  ].map((chip) => (
+                    <button
+                      key={chip.id || "all"}
+                      onClick={() => setAnomFilter(chip.id)}
+                      className={`rounded-xl border px-3 py-1.5 font-medium transition ${
+                        anomFilter === chip.id
+                          ? "border-indigo-500/40 bg-indigo-500/20 text-indigo-200"
+                          : "border-[#262d40] bg-[#151a27] text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      {chip.label} ({chip.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <MarketTable
+                rows={filteredAnomalies}
+                lang={lang}
+                emptyText={t.anomaliesEmpty}
+                favoriteIds={favoriteIds}
+                onSelectItem={setInspectItemId}
+                onToggleFavorite={handleToggleFavorite}
+                onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
+              />
+            </div>
+          )}
+
+          {/* TAB 4: FAVORITES WITH SEARCH */}
           {tab === "favorites" && (
             <div className="space-y-4">
               <div className="rounded-2xl border border-[#1f2536] bg-[#111520] p-4 space-y-3">
