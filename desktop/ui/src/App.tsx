@@ -99,28 +99,20 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     const seq = ++reqSeqRef.current;
-    try {
-      const [st, sc, sw, an, fav, pf] = await Promise.all([
-        api.getStatus(),
-        api.getScanner(budget, minRoi, lang, sinceDate),
-        api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate),
-        api.getAnomalies(budget, lang, sinceDate),
-        api.getWatchlist(lang, sinceDate),
-        api.portfolio(lang),
-      ]);
-      if (seq !== reqSeqRef.current) return;
-      setStatus(st);
-      setScanner(sc);
-      setSwings(sw);
-      setAnomalies(an);
-      setFavorites(fav);
-      setPortfolio(pf);
-    } catch (err: any) {
+    const handleErr = (err: any) => {
       if (seq !== reqSeqRef.current) return;
       if (appState === "running") {
         notify(`API error: ${err?.message || err}`);
       }
-    }
+    };
+
+    // Progressive non-blocking fetches: fast endpoints render in ~15ms without waiting on heavy scans
+    api.getStatus().then((st) => seq === reqSeqRef.current && setStatus(st)).catch(handleErr);
+    api.getWatchlist(lang, sinceDate).then((fav) => seq === reqSeqRef.current && setFavorites(fav)).catch(() => {});
+    api.portfolio(lang).then((pf) => seq === reqSeqRef.current && setPortfolio(pf)).catch(() => {});
+    api.getScanner(budget, minRoi, lang, sinceDate).then((sc) => seq === reqSeqRef.current && setScanner(sc)).catch(handleErr);
+    api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate).then((sw) => seq === reqSeqRef.current && setSwings(sw)).catch(() => {});
+    api.getAnomalies(budget, lang, sinceDate).then((an) => seq === reqSeqRef.current && setAnomalies(an)).catch(() => {});
   }, [budget, minRoi, swingMinVol, swingOnlyDips, lang, sinceDate, appState]);
 
   const refreshRef = useRef(refreshAll);

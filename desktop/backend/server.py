@@ -85,6 +85,7 @@ class FlipperService:
     self._cache_lock = threading.Lock()
     self._history_cache: dict[tuple[int, str], Any] = {}
     self._swings_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    self._anomalies_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
     self._blizz_client: BlizzardForeverClient | None = None
     self._meta_inflight: set[int] = set()
     self._meta_lock = threading.Lock()
@@ -226,9 +227,7 @@ class FlipperService:
     with self._cache_lock:
       if key in self._history_cache:
         return (*self._history_cache[key], snap_id)
-
-    loaded = self.storage.load_history(region, ruleset_id, house_id, since_iso=since_iso)
-    with self._cache_lock:
+      loaded = self.storage.load_history(region, ruleset_id, house_id, since_iso=since_iso)
       if len(self._history_cache) > 6:
         self._history_cache.clear()
       self._history_cache[key] = loaded
@@ -322,7 +321,7 @@ class FlipperService:
 
     all_ids = list({o.item_id for o in opps} | {p.item_id for p in peaks})
     locales = self._resolve_locales_safe(all_ids, lang)
-    meta_map = self._ensure_item_meta([o.item_id for o in opps], sync_limit=15)
+    meta_map = self._ensure_item_meta([o.item_id for o in opps], sync_limit=0)
     opps = attach_localization(opps, locales)
     peaks = attach_sell_peak_localization(peaks, locales)
 
@@ -392,7 +391,7 @@ class FlipperService:
         x["target_price"] = x["median_hist"]
         x["roi_pct"] = x["roi_to_med_pct"]
         x["qty_at_min"] = x["current_qty_at_min"]
-      meta_map = self._ensure_item_meta([int(x["item_id"]) for x in cached], sync_limit=15)
+      meta_map = self._ensure_item_meta([int(x["item_id"]) for x in cached], sync_limit=0)
       for x in cached:
         self._apply_meta(x, meta_map, lang)
       if lang == "en" and cached:
@@ -424,6 +423,16 @@ class FlipperService:
     meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
     snap_id = int(meta["latest_id"])
     muted_ids = self.storage.get_active_blacklisted_ids()
+    cache = getattr(self, "_anomalies_cache", None)
+    if cache is None:
+      cache = {}
+      self._anomalies_cache = cache
+    cache_key = (snap_id, round(budget_gold, 1), lang, since_iso or "", tuple(sorted(muted_ids)))
+    with self._cache_lock:
+      cached = cache.get(cache_key)
+    if cached is not None:
+      return cached
+
     rows = scan_anomalies(
       storage=self.storage,
       region=region,
@@ -435,7 +444,7 @@ class FlipperService:
       since_iso=since_iso,
       limit=80,
     )
-    meta_map = self._ensure_item_meta([int(r["item_id"]) for r in rows], sync_limit=15)
+    meta_map = self._ensure_item_meta([int(r["item_id"]) for r in rows], sync_limit=0)
     for r in rows:
       self._apply_meta(r, meta_map, lang)
     counts = {"BELOW_VENDOR": 0, "SUPPLY_DRAIN": 0, "AIR_POCKET": 0, "PUMP": 0}
@@ -443,12 +452,17 @@ class FlipperService:
       atype = r.get("anomaly_type", "")
       if atype in counts:
         counts[atype] += 1
-    return {
+    result = {
       "snapshot_id": snap_id,
       "count": len(rows),
       "counts": counts,
       "items": rows,
     }
+    with self._cache_lock:
+      if len(cache) > 8:
+        cache.clear()
+      cache[cache_key] = result
+    return result
 
   def search_items_enriched(
     self,
@@ -527,7 +541,7 @@ class FlipperService:
     entries = self.storage.list_watchlist()
     item_ids = [int(e["item_id"]) for e in entries]
     locales = self._resolve_locales_safe(item_ids, lang)
-    meta_map = self._ensure_item_meta(item_ids, sync_limit=15)
+    meta_map = self._ensure_item_meta(item_ids, sync_limit=0)
     muted_ids = self.storage.get_active_blacklisted_ids()
 
     enriched: list[dict[str, Any]] = []
@@ -695,7 +709,7 @@ class FlipperService:
 
     pos_ids = [int(p["item_id"]) for p in summary_data["positions"]]
     if pos_ids:
-      meta_map = self._ensure_item_meta(pos_ids, sync_limit=15)
+      meta_map = self._ensure_item_meta(pos_ids, sync_limit=0)
       for p in summary_data["positions"]:
         self._apply_meta(p, meta_map, lang)
 
@@ -1141,6 +1155,11 @@ def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
   RESTART_REQUESTED = False
   server = ReusableThreadingHTTPServer((host, port), FlipperHTTPHandler)
   SERVER_INSTANCE = server
+  # Warm history cache in background right on boot so first UI request is instant
+  threading.Thread(
+    target=lambda: SERVICE._load_history_cached() if SERVICE else None,
+    daemon=True,
+  ).start()
   print(f"AH Flipper Desktop API v{__version__} listening on http://{host}:{port}", flush=True)
   try:
     server.serve_forever()
