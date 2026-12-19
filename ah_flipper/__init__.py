@@ -1,3 +1,3 @@
 """WoW Forever Auction House Flipper package."""
 
-__version__ = "2.4.0"
+__version__ = "3.0.0"

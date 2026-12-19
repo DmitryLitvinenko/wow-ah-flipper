@@ -121,6 +121,36 @@ class MarketStorage:
           icon_url TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS portfolio_cost_basis (
+          item_id INTEGER PRIMARY KEY,
+          avg_buy_unit INTEGER NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS portfolio_trades (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          character TEXT NOT NULL,
+          side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+          trade_key TEXT NOT NULL,
+          ts INTEGER NOT NULL,
+          item_id INTEGER NOT NULL,
+          item_name TEXT NOT NULL DEFAULT '',
+          qty INTEGER NOT NULL,
+          unit_price INTEGER NOT NULL,
+          cost_unit INTEGER NOT NULL DEFAULT 0,
+          UNIQUE (character, side, trade_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_portfolio_trades_ts ON portfolio_trades (ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_portfolio_trades_item ON portfolio_trades (item_id, side);
         """
       )
       self._migrate_orderbook_columns(conn)
@@ -692,3 +722,177 @@ class MarketStorage:
           """,
           locale_rows,
         )
+
+  def get_setting(self, key: str, default: str = "") -> str:
+    with self._connect() as conn:
+      row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (key,)
+      ).fetchone()
+    return str(row["value"]) if row else default
+
+  def set_setting(self, key: str, value: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      conn.execute(
+        """
+        INSERT OR REPLACE INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        """,
+        (key, str(value), now),
+      )
+
+  def get_all_cost_basis(self) -> dict[int, dict[str, Any]]:
+    with self._connect() as conn:
+      rows = conn.execute("SELECT * FROM portfolio_cost_basis").fetchall()
+    return {int(r["item_id"]): dict(r) for r in rows}
+
+  def set_cost_basis(self, item_id: int, avg_buy_unit: int, note: str = "") -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      if avg_buy_unit <= 0:
+        conn.execute("DELETE FROM portfolio_cost_basis WHERE item_id = ?", (int(item_id),))
+      else:
+        conn.execute(
+          """
+          INSERT OR REPLACE INTO portfolio_cost_basis (item_id, avg_buy_unit, note, updated_at)
+          VALUES (?, ?, ?, ?)
+          """,
+          (int(item_id), int(avg_buy_unit), str(note), now),
+        )
+
+  def get_latest_orderbook_map(
+    self,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+    item_ids: list[int],
+  ) -> dict[int, dict[str, Any]]:
+    if not item_ids:
+      return {}
+    with self._connect() as conn:
+      snap_rows = conn.execute(
+        """
+        SELECT MAX(id) AS latest_id
+        FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ?
+        GROUP BY source_type
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchall()
+      snap_ids = [int(r["latest_id"]) for r in snap_rows if r["latest_id"] is not None]
+      if not snap_ids:
+        return {}
+      snap_ph = ",".join("?" for _ in snap_ids)
+      item_ph = ",".join("?" for _ in item_ids)
+      rows = conn.execute(
+        f"""
+        SELECT snapshot_id, item_id, min_unit, qty_at_min, p10_unit, p25_unit, median_unit, total_qty, listings
+        FROM orderbook
+        WHERE snapshot_id IN ({snap_ph}) AND item_id IN ({item_ph})
+        ORDER BY snapshot_id ASC
+        """,
+        [*snap_ids, *item_ids],
+      ).fetchall()
+    return {int(r["item_id"]): dict(r) for r in rows}
+
+  def ingest_portfolio_trades(
+    self,
+    trades: list[dict[str, Any]],
+    max_rows: int = 2000,
+  ) -> int:
+    """Insert deduplicated buy/sell trades and enforce strict FIFO row cap."""
+    if not trades:
+      return 0
+    rows = [
+      (
+        str(t.get("character") or ""),
+        str(t.get("side") or "buy"),
+        str(t.get("trade_key") or ""),
+        int(t.get("ts") or 0),
+        int(t.get("item_id") or 0),
+        str(t.get("item_name") or ""),
+        int(t.get("qty") or 0),
+        int(t.get("unit_price") or 0),
+        int(t.get("cost_unit") or 0),
+      )
+      for t in trades
+      if int(t.get("qty") or 0) > 0 and int(t.get("unit_price") or 0) > 0
+    ]
+    if not rows:
+      return 0
+    with self._connect() as conn:
+      before = int(conn.execute("SELECT COUNT(*) FROM portfolio_trades").fetchone()[0])
+      conn.executemany(
+        """
+        INSERT OR IGNORE INTO portfolio_trades (
+          character, side, trade_key, ts, item_id, item_name, qty, unit_price, cost_unit
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        rows,
+      )
+      if max_rows > 0:
+        conn.execute(
+          """
+          DELETE FROM portfolio_trades
+          WHERE id NOT IN (
+            SELECT id FROM portfolio_trades
+            ORDER BY ts DESC, id DESC
+            LIMIT ?
+          )
+          """,
+          (int(max_rows),),
+        )
+      after = int(conn.execute("SELECT COUNT(*) FROM portfolio_trades").fetchone()[0])
+    return max(0, after - before)
+
+  def list_portfolio_trades(self, limit: int = 200) -> tuple[list[dict[str, Any]], int]:
+    with self._connect() as conn:
+      total = int(conn.execute("SELECT COUNT(*) FROM portfolio_trades").fetchone()[0])
+      rows = conn.execute(
+        """
+        SELECT id, character, side, trade_key, ts, item_id, item_name, qty, unit_price, cost_unit
+        FROM portfolio_trades
+        ORDER BY ts DESC, id DESC
+        LIMIT ?
+        """,
+        (int(limit),),
+      ).fetchall()
+    return [dict(r) for r in rows], total
+
+  def get_portfolio_sell_stats(self) -> dict[int, dict[str, Any]]:
+    """Return last_sell_unit, avg_sell_unit, sell_count per item_id from portfolio_trades."""
+    with self._connect() as conn:
+      rows = conn.execute(
+        """
+        SELECT item_id, qty, unit_price, ts, id
+        FROM portfolio_trades
+        WHERE side = 'sell' AND item_id > 0
+        ORDER BY ts DESC, id DESC
+        """
+      ).fetchall()
+    stats: dict[int, dict[str, Any]] = {}
+    for r in rows:
+      iid = int(r["item_id"])
+      q = int(r["qty"])
+      up = int(r["unit_price"])
+      if iid not in stats:
+        stats[iid] = {
+          "last_sell_unit": up,
+          "total_qty": q,
+          "total_rev": q * up,
+          "sell_count": 1,
+        }
+      else:
+        stats[iid]["total_qty"] += q
+        stats[iid]["total_rev"] += q * up
+        stats[iid]["sell_count"] += 1
+    out: dict[int, dict[str, Any]] = {}
+    for iid, s in stats.items():
+      avg_sell = int(round(s["total_rev"] / s["total_qty"])) if s["total_qty"] > 0 else s["last_sell_unit"]
+      out[iid] = {
+        "last_sell_unit": s["last_sell_unit"],
+        "avg_sell_unit": avg_sell,
+        "sell_count": s["sell_count"],
+      }
+    return out

@@ -1,0 +1,8 @@
+## Interface: 11507, 11506, 11505, 11504, 11503
+## Title: AHFlipperSync
+## Notes: Syncs gold, bags, bank, mail, active auctions & purchases to AH Flipper Desktop
+## Author: AHFlipper
+## Version: 3.0.0
+## SavedVariables: AHFlipperSyncDB
+
+AHFlipperSync.lua

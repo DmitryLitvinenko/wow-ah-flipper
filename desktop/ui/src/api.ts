@@ -101,4 +101,20 @@ export const api = {
       body: "{}",
     }),
   collectNow: () => req<any>("/api/collect", { method: "POST", body: "{}" }),
+  portfolio: (lang: Lang) => req<any>(`/api/portfolio?lang=${lang}`),
+  setCostBasis: (item_id: number, avg_buy_unit: number, note = "") =>
+    req<any>("/api/portfolio/cost-basis", {
+      method: "POST",
+      body: JSON.stringify({ item_id, avg_buy_unit, note }),
+    }),
+  updatePortfolioSettings: (payload: { wow_dir?: string; goal_copper?: number }) =>
+    req<any>("/api/portfolio/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  installAddon: (wow_dir?: string) =>
+    req<any>("/api/portfolio/install-addon", {
+      method: "POST",
+      body: JSON.stringify({ wow_dir }),
+    }),
 };
