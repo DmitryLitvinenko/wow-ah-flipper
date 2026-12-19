@@ -369,6 +369,32 @@ class TestDesktopV2Features(unittest.TestCase):
     self.assertTrue(by_id[1001]["icon_url"].endswith("134328.jpg"))
     self.assertEqual(by_id[1001]["quality"], "RARE")
 
+  def test_status_includes_next_snapshot_countdown(self) -> None:
+    # Before :04 -> same hour
+    t_before = datetime(2026, 12, 19, 10, 1, 54, tzinfo=timezone.utc)
+    nxt, sec = srv_mod.compute_next_snapshot_eta(t_before, minute=4)
+    self.assertEqual(nxt, datetime(2026, 12, 19, 10, 4, 0, tzinfo=timezone.utc))
+    self.assertEqual(sec, 126)
+
+    # After :04 -> next hour
+    t_after = datetime(2026, 12, 19, 10, 5, 0, tzinfo=timezone.utc)
+    nxt2, sec2 = srv_mod.compute_next_snapshot_eta(t_after, minute=4)
+    self.assertEqual(nxt2, datetime(2026, 12, 19, 11, 4, 0, tzinfo=timezone.utc))
+    self.assertEqual(sec2, 3540)
+
+    # Exact :04:00 -> next hour (3600s)
+    t_exact = datetime(2026, 12, 19, 10, 4, 0, tzinfo=timezone.utc)
+    nxt3, sec3 = srv_mod.compute_next_snapshot_eta(t_exact, minute=4)
+    self.assertEqual(nxt3, datetime(2026, 12, 19, 11, 4, 0, tzinfo=timezone.utc))
+    self.assertEqual(sec3, 3600)
+
+    st = self.svc.get_status()
+    self.assertIn("next_snapshot_at", st)
+    self.assertIn("next_snapshot_in_sec", st)
+    self.assertEqual(st["watch_minute"], 4)
+    self.assertGreater(st["next_snapshot_in_sec"], 0)
+    self.assertLessEqual(st["next_snapshot_in_sec"], 3600)
+
 
 if __name__ == "__main__":
   unittest.main()
