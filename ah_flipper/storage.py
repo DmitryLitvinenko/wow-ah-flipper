@@ -121,6 +121,19 @@ class MarketStorage:
           icon_url TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS portfolio_cost_basis (
+          item_id INTEGER PRIMARY KEY,
+          avg_buy_unit INTEGER NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
         """
       )
       self._migrate_orderbook_columns(conn)
@@ -692,3 +705,71 @@ class MarketStorage:
           """,
           locale_rows,
         )
+
+  def get_setting(self, key: str, default: str = "") -> str:
+    with self._connect() as conn:
+      row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (key,)
+      ).fetchone()
+    return str(row["value"]) if row else default
+
+  def set_setting(self, key: str, value: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      conn.execute(
+        """
+        INSERT OR REPLACE INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        """,
+        (key, str(value), now),
+      )
+
+  def get_all_cost_basis(self) -> dict[int, dict[str, Any]]:
+    with self._connect() as conn:
+      rows = conn.execute("SELECT * FROM portfolio_cost_basis").fetchall()
+    return {int(r["item_id"]): dict(r) for r in rows}
+
+  def set_cost_basis(self, item_id: int, avg_buy_unit: int, note: str = "") -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with self._connect() as conn:
+      if avg_buy_unit <= 0:
+        conn.execute("DELETE FROM portfolio_cost_basis WHERE item_id = ?", (int(item_id),))
+      else:
+        conn.execute(
+          """
+          INSERT OR REPLACE INTO portfolio_cost_basis (item_id, avg_buy_unit, note, updated_at)
+          VALUES (?, ?, ?, ?)
+          """,
+          (int(item_id), int(avg_buy_unit), str(note), now),
+        )
+
+  def get_latest_orderbook_map(
+    self,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+    item_ids: list[int],
+  ) -> dict[int, dict[str, Any]]:
+    if not item_ids:
+      return {}
+    with self._connect() as conn:
+      snap = conn.execute(
+        """
+        SELECT id FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ?
+        ORDER BY id DESC LIMIT 1
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchone()
+      if not snap:
+        return {}
+      placeholders = ",".join("?" for _ in item_ids)
+      rows = conn.execute(
+        f"""
+        SELECT item_id, min_unit, qty_at_min, p10_unit, p25_unit, median_unit, total_qty, listings
+        FROM orderbook
+        WHERE snapshot_id = ? AND item_id IN ({placeholders})
+        """,
+        [int(snap["id"]), *item_ids],
+      ).fetchall()
+    return {int(r["item_id"]): dict(r) for r in rows}

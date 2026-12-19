@@ -45,6 +45,14 @@ from ah_flipper.orderbook import (
   find_sell_peaks,
   infer_house_fee,
 )
+from ah_flipper.portfolio import (
+  DEFAULT_GOAL_COPPER,
+  DEFAULT_WOW_DIR,
+  build_portfolio_summary,
+  discover_saved_variables,
+  install_wow_addon,
+  parse_lua_saved_variables,
+)
 from ah_flipper.storage import MarketStorage
 
 DB_PATH = ROOT_DIR / "data" / "market.db"
@@ -544,6 +552,79 @@ class FlipperService:
     ]
     return {"count": len(items), "items": items, "presets": EVENT_PRESETS}
 
+  def get_portfolio(self, lang: str = "ru") -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    wow_dir = self.storage.get_setting("wow_dir", DEFAULT_WOW_DIR)
+    goal_raw = self.storage.get_setting("goal_copper", str(DEFAULT_GOAL_COPPER))
+    try:
+      goal_copper = max(10_000, int(goal_raw))
+    except ValueError:
+      goal_copper = DEFAULT_GOAL_COPPER
+
+    addon_dir = Path(wow_dir).expanduser() / "Interface" / "AddOns" / "AHFlipperSync"
+    addon_installed = addon_dir.exists()
+    sv_path = discover_saved_variables(wow_dir)
+    addon_db: dict[str, Any] | None = None
+    parse_error = ""
+
+    if sv_path and sv_path.exists():
+      try:
+        raw = sv_path.read_text(encoding="utf-8", errors="ignore")
+        parsed = parse_lua_saved_variables(raw)
+        addon_db = parsed.get("AHFlipperSyncDB") if isinstance(parsed, dict) else None
+      except Exception as exc:
+        parse_error = str(exc)
+
+    summary_data = build_portfolio_summary(
+      storage=self.storage,
+      addon_db=addon_db,
+      region=region,
+      ruleset_id=ruleset_id,
+      house_id=house_id,
+      lang=lang,
+      goal_copper=goal_copper,
+    )
+
+    pos_ids = [int(p["item_id"]) for p in summary_data["positions"]]
+    if pos_ids:
+      meta_map = self._ensure_item_meta(pos_ids, sync_limit=15)
+      for p in summary_data["positions"]:
+        self._apply_meta(p, meta_map, lang)
+
+    return {
+      "wow_dir": wow_dir,
+      "addon_installed": addon_installed,
+      "has_saved_vars": bool(sv_path and sv_path.exists()),
+      "saved_vars_path": str(sv_path) if sv_path else "",
+      "parse_error": parse_error,
+      **summary_data,
+    }
+
+  def set_cost_basis(self, item_id: int, avg_buy_unit: int, note: str = "") -> dict[str, Any]:
+    self.storage.set_cost_basis(item_id, avg_buy_unit, note)
+    return {"ok": True, "item_id": int(item_id), "avg_buy_unit": int(avg_buy_unit)}
+
+  def update_portfolio_settings(
+    self,
+    wow_dir: str | None = None,
+    goal_copper: int | None = None,
+  ) -> dict[str, Any]:
+    if wow_dir is not None and str(wow_dir).strip():
+      self.storage.set_setting("wow_dir", str(wow_dir).strip())
+    if goal_copper is not None:
+      self.storage.set_setting("goal_copper", str(max(10_000, int(goal_copper))))
+    return {
+      "ok": True,
+      "wow_dir": self.storage.get_setting("wow_dir", DEFAULT_WOW_DIR),
+      "goal_copper": int(self.storage.get_setting("goal_copper", str(DEFAULT_GOAL_COPPER))),
+    }
+
+  def install_addon(self, wow_dir: str | None = None) -> dict[str, Any]:
+    target = (wow_dir or "").strip() or self.storage.get_setting("wow_dir", DEFAULT_WOW_DIR)
+    if wow_dir and wow_dir.strip():
+      self.storage.set_setting("wow_dir", wow_dir.strip())
+    return install_wow_addon(target)
+
   def launch_watch_console(self, minute: int = 4) -> dict[str, Any]:
     """Open macOS Terminal.app running the foreground cli.py watch loop (no AppleScript perms needed)."""
     if self.get_status().get("watch_running"):
@@ -742,6 +823,9 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         since = q_str("since", "") or None
         self._send_json(SERVICE.get_watchlist_enriched(lang=q_str("lang", "ru"), since_iso=since))
         return
+      if path == "/api/portfolio":
+        self._send_json(SERVICE.get_portfolio(lang=q_str("lang", "ru")))
+        return
       if path == "/api/blacklist":
         self._send_json(SERVICE.get_blacklist_enriched(lang=q_str("lang", "ru")))
         return
@@ -838,6 +922,26 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())
+        return
+      if path == "/api/portfolio/cost-basis":
+        self._send_json(
+          SERVICE.set_cost_basis(
+            item_id=int(data["item_id"]),
+            avg_buy_unit=int(data.get("avg_buy_unit") or 0),
+            note=str(data.get("note") or ""),
+          )
+        )
+        return
+      if path == "/api/portfolio/settings":
+        self._send_json(
+          SERVICE.update_portfolio_settings(
+            wow_dir=data.get("wow_dir"),
+            goal_copper=int(data["goal_copper"]) if data.get("goal_copper") is not None else None,
+          )
+        )
+        return
+      if path == "/api/portfolio/install-addon":
+        self._send_json(SERVICE.install_addon(wow_dir=data.get("wow_dir")))
         return
       self._send_json({"error": "Not found"}, status=404)
     except Exception as exc:

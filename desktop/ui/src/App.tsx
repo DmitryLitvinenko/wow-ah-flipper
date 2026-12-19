@@ -11,6 +11,7 @@ import {
   Search,
   Sparkles,
   Star,
+  Wallet,
   Zap,
 } from "lucide-react";
 import { api } from "./api";
@@ -19,8 +20,9 @@ import { dict, Lang } from "./i18n";
 import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
 import { MarketTable } from "./components/MarketTable";
+import { PortfolioView } from "./components/PortfolioView";
 
-type Tab = "scanner" | "swings" | "anomalies" | "favorites";
+type Tab = "scanner" | "swings" | "anomalies" | "favorites" | "portfolio";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -44,6 +46,7 @@ export default function App() {
   const [swings, setSwings] = useState<any>(null);
   const [anomalies, setAnomalies] = useState<any>(null);
   const [favorites, setFavorites] = useState<any>(null);
+  const [portfolio, setPortfolio] = useState<any>(null);
   const [anomFilter, setAnomFilter] = useState<string>("");
 
   const [budget, setBudget] = useState<number>(83);
@@ -78,12 +81,13 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     const seq = ++reqSeqRef.current;
     try {
-      const [st, sc, sw, an, fav] = await Promise.all([
+      const [st, sc, sw, an, fav, pf] = await Promise.all([
         api.getStatus(),
         api.getScanner(budget, minRoi, lang, sinceDate),
         api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate),
         api.getAnomalies(budget, lang, sinceDate),
         api.getWatchlist(lang, sinceDate),
+        api.portfolio(lang),
       ]);
       if (seq !== reqSeqRef.current) return;
       setStatus(st);
@@ -91,6 +95,7 @@ export default function App() {
       setSwings(sw);
       setAnomalies(an);
       setFavorites(fav);
+      setPortfolio(pf);
     } catch (err: any) {
       if (seq !== reqSeqRef.current) return;
       if (appState === "running") {
@@ -308,6 +313,12 @@ export default function App() {
             { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
             { id: "anomalies", label: t.navAnomalies, icon: Zap, count: anomalies?.count },
             { id: "favorites", label: t.navFavorites, icon: Star, count: favorites?.count },
+            {
+              id: "portfolio",
+              label: t.navPortfolio,
+              icon: Wallet,
+              count: portfolio?.summary?.positions_count,
+            },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -708,6 +719,23 @@ export default function App() {
                 onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
               />
             </div>
+          )}
+
+          {tab === "portfolio" && (
+            <PortfolioView
+              data={portfolio}
+              lang={lang}
+              onRefresh={async () => {
+                const pf = await api.portfolio(lang);
+                setPortfolio(pf);
+              }}
+              onSelectItem={setInspectItemId}
+              onCopyName={(name) => {
+                navigator.clipboard?.writeText(name).catch(() => {});
+                notify(`${t.toastCopiedItem} ${name}`);
+              }}
+              onToast={notify}
+            />
           )}
         </main>
       </div>
