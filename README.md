@@ -1,62 +1,65 @@
-# WoW Forever AH Flipper
+# WoW Forever AH Flipper — `v3.2.0`
 
-Zero-dependency Python 3 tool for monitoring **World of Warcraft: Forever** Auction Houses directly through the official **Blizzard Game Data API** (`dynamic-forever-*`).
+Desktop trading terminal, companion WoW addon (`AHFlipperSync`), and zero-dependency Python CLI for monitoring and flipping on **World of Warcraft: Forever** Auction Houses via the official **Blizzard Game Data API** (`dynamic-forever-*` & `static-forever-*`).
 
-It downloads full hourly commodity and auction order books, stores historical depth metrics in SQLite, detects thin-wall resets and market dips, resolves official Russian (`ruRU`) or English (`enUS`) item names, tracks personal P&L, and exports ready-to-paste **Auctionator** shopping lists.
+## What It Can Do
 
-## Key Features
-- **Direct Official Blizzard API:** Uses OAuth2 Client Credentials (`oauth.battle.net`), `gzip` transfers, automatic `401` token refresh / `429`/`5xx` retries, and `If-Modified-Since` (`304 Not Modified`) polling.
-- **Full Order-Book Depth:** Aggregates hundreds of thousands of raw auction lots into per-item metrics (`min_unit`, `qty_at_min`, `p10_unit`, quantity-weighted `median_unit`, and exact `reset_cost_to_median`).
-- **Anti-Manipulation Safeguards:**
-  - Defaults to stackable **commodities** to avoid random-suffix BoE gear traps (`--include-gear` is opt-in).
-  - Ignores 1–2 unit lowball bait listings when `p10` sits significantly higher.
-  - Uses weighted average wall cost for `THIN_WALL_RESET` ROI calculations.
-  - Automatically applies 5% faction AH cut or 15% Blackwater neutral AH cut.
-- **Quant Statistical Engine (12+ Snapshots):**
-  - Uses **MAD Modified Z-Score** (`M <= -1.0`) to detect genuine dips scaled to each item's volatility.
-  - Uses **EWMA** (`alpha=0.25`) capped by historical median as a realistic `Target Sell`.
-  - Requires proven **mean-reversion oscillation** (`>= 3` median crossings) and wall-absorption safety (`<= 25%` of total supply).
-  - Detects **Sell Peaks** (items currently trading +20% to +250% above their historical median).
-- **Walk-Forward Backtesting (`cli.py backtest`):** Empirically measures LIFO Win Rate, Target Hit Rate, and Median ROI across `+1h/+3h/+6h/+12h` horizons directly on your collected SQLite database.
-- **Russian (`ruRU`) & English Localization:** Resolves official WoW Forever item names (`dataEnv=16`) and verified NPC vendor sell prices via Wowhead tooltips, cached permanently in SQLite.
-- **Outputs:** Aligned terminal tables, self-contained dark-mode HTML dashboard (`reports/latest_report.html`) with inline **12h SVG Sparklines** and Sell Peaks table, one-click **Auctionator** import string, and personal trade P&L tracker.
+### Desktop Trading App (`./start_desktop.sh`)
+- **Quant Buy Scanner:** Detects real dips via MAD Modified Z-Score, EWMA targets, mean-reversion checks, wall-absorption limits, and bait-lot filtering (`2c` outlier protection) with instant ROI slider filtering.
+- **1c-Deposit Swings Scanner:** Dedicated tab for zero-vendor-value (`1c` deposit) commodities safe for 24h ladder posting and free LIFO reposting, with `p05 / Median / p95` troll-filtered corridors and range position.
+- **Market Anomalies Tab:** Deterministic detection of 4 rare setups: **Below NPC Vendor**, **Supply Drain** (rapid qty drop), **Air Pocket** (thin wall to jump shelf), and **Pump** (sell-peak spikes).
+- **Portfolio & Auto-Sync (`AHFlipperSync` WoW Addon):**
+  - One-click addon installer directly into `_forever_/Interface/AddOns/AHFlipperSync` (auto-detects WoW `## Interface:` version).
+  - Passively syncs gold, mailbox, bags, bank, active AH lots, purchases, and sales via read-only `SavedVariables/AHFlipperSync.lua`.
+  - Defaults to **On Auction House** with live **UNDERCUT / TOP** badges, bought/sold prices, breakeven (5% AH fee), unrealized P&L/ROI, inline manual cost-basis overrides, and clickable **Trading / Mail / Bags / History / All** sub-tabs.
+  - Persistent **Trade History** with deduplication, 24h/7d realized profit summary, and strict FIFO memory caps (`500` buys + `500` sales in Lua, `2,000` trades in SQLite).
+- **Search & Charts Tab:** Dedicated search across all active items (RU/EN, Cyrillic case-insensitive, multi-word, item ID) with live **Blizzard Item Search API** fallback and 1-click full catalog indexing. Clicking any item renders the full inline **Price Curve (`Min / P10 / P25 / Median`) + Supply Bars**, **UTC+2 Buy/Sell Heatmap**, and **3-Step Auto-Ladder Calculator**.
+- **Favorites Watchlist:** Unified sortable table with official Blizzard icons, quality colors, category filter chips, 1-click Copy Name for WoW AH, and popular suggestions dropdown.
+- **Live Collector Controls:** Single green toggle to start/stop the macOS Terminal `cli.py watch` collector, live 1-second **Next Snapshot** countdown timer, date-range slider, RU/EN language switcher, 2 GB SQLite storage indicator, and console-safe Restart/Shutdown.
+
+### Zero-Dependency CLI (`cli.py`)
+- **Hourly Order-Book Collector (`cli.py collect` / `cli.py watch`):** Downloads full hourly commodity and auction snapshots into WAL-mode SQLite (`If-Modified-Since` / `304 Not Modified`, automatic OAuth2 token refresh & retries).
+- **Walk-Forward Backtesting (`cli.py backtest`):** Empirically measures LIFO Win Rate, Target Hit Rate, and Median ROI across `+1h/+3h/+6h/+12h` horizons on your local SQLite history.
+- **Standalone HTML Reports & Auctionator Export (`cli.py analyze` / `cli.py run`):** Generates dark-mode HTML reports with 12h sparklines and ready-to-paste Auctionator import strings.
 
 ## Project Structure
 ```text
 wow_ah_flipper/
-  cli.py                     # CLI entry point (houses, collect, analyze, run, trade, schedule)
-  .env.example               # Environment configuration template
+  start_desktop.sh           # Launch Desktop App (auto-prints current version, opens UI)
+  install_addon.sh           # CLI helper to install AHFlipperSync into WoW _forever_
+  cli.py                     # CLI entry point (houses, collect, watch, analyze, backtest, trade)
   ah_flipper/
-    blizzard_api.py          # Blizzard OAuth2 + WoW Forever dynamic ruleset client
-    config.py                # Stdlib .env loader
-    orderbook.py             # Order-book aggregator, strategies, Auctionator export
-    localization.py          # ruRU/enUS Wowhead Forever (dataEnv=16) resolver + vendor check
-    storage.py               # SQLite schema for snapshots, orderbook history, locales, P&L
+    blizzard_api.py          # Blizzard OAuth2 + Forever AH, Item/Media & Item Search API
+    storage.py               # SQLite WAL storage (snapshots, orderbook, item_meta, watchlist, portfolio_trades)
+    orderbook.py             # Order-book aggregator, quant strategies, Auctionator export
+    analytics.py             # Troll-filtered stats, 1c swings, anomalies, heatmaps, auto-ladder
+    portfolio.py             # Zero-dependency Lua SavedVariables parser, addon installer & Portfolio engine
+    localization.py          # ruRU/enUS resolver + vendor price verification
     formatter.py             # Terminal tables & HTML dashboard generator
-  tests/
-    test_blizzard.py         # Unit tests
+  desktop/
+    backend/server.py        # Zero-dependency HTTP/SSE local API server
+    ui/                      # React + Vite + Tailwind + Recharts UI
+    src-tauri/               # Tauri v2 macOS desktop shell
+  wow_addon/
+    AHFlipperSync/           # Passive WoW Forever addon (gold, bags, bank, mail, AH lots, buys & sales)
+  tests/                     # Automated TDD unit test suite (40+ tests)
 ```
 
 ## Security & ToS Compliance
-- Uses **Blizzard's official Game Data API** (read-only public game data; no access to your Battle.net account, characters, gold, or mail).
-- Does **not** interact with the WoW game client, read memory, or automate in-game clicks. All in-game purchases and postings are performed manually via legal addons such as **Auctionator**.
-- `.env`, `data/`, and `reports/` are excluded in `.gitignore` so credentials and local databases are never committed.
+- Uses **Blizzard's official Game Data API** for public auction house data and item metadata.
+- `AHFlipperSync` is a passive, standard WoW UI addon that only writes to `SavedVariables` on `/reload` or logout; the desktop app reads that file strictly in **read-only** mode (same pattern as TSM Desktop App).
+- Does **not** read game memory, inject code, or automate in-game clicks.
+- `.env`, `data/`, and `reports/` are gitignored so credentials and local databases are never committed.
 
 ## Quick Start
 
-### 1. Create Blizzard API Credentials
-1. Sign in at `https://develop.battle.net/access/clients` and click **Create Client**.
-2. Set any unique client name, Redirect URL `http://localhost`, check **I do not have a service URL for this client**, and describe your personal price-tracking usage.
-3. Copy your **Client ID** and **Client Secret**.
-
-### 2. Configure `.env`
+### 1. Configure `.env`
 ```bash
 cp .env.example .env
 chmod 600 .env
 ```
 Fill in `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`, `BLIZZARD_REGION`, `BLIZZARD_RULESET_ID`, and `BLIZZARD_HOUSE_ID`.
 
-#### WoW Forever Ruleset & House IDs
 | Ruleset | `BLIZZARD_RULESET_ID` | Alliance `HOUSE_ID` | Horde `HOUSE_ID` | Blackwater (15% fee) |
 |---|---:|---:|---:|---:|
 | PvP | `1` | `110` | `113` | `116` |
@@ -65,56 +68,24 @@ Fill in `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`, `BLIZZARD_REGION`, `BLIZ
 | RP | `3` | `119` | `120` | `121` |
 | RP-PvP | `15` | `123` | `124` | `125` |
 
-### 3. Run the CLI
+### 2. Launch the Desktop App
 ```bash
-# List auction houses for your configured ruleset
-python3 cli.py houses
-
-# Download the latest hourly snapshot into SQLite (skips on HTTP 304)
-python3 cli.py collect
-
-# Analyze locally stored snapshots and generate HTML dashboard + Auctionator list
-python3 cli.py analyze --budget 500 --lang ru
-
-# Collect + analyze in a single command
-python3 cli.py run --budget 500 --lang ru
-
-# Run walk-forward backtest on your collected SQLite history
-python3 cli.py backtest --budget 50 --horizons 1,3,6,12
-
-# Foreground auto-collector (polls every hour at XX:38 with 30s retry on 304; stops on Ctrl+C)
-python3 cli.py watch --analyze --budget 500
-
-# Open the generated HTML dashboard (macOS)
-open reports/latest_report.html
+./start_desktop.sh
 ```
+Inside the app:
+- Click **Console: OFF → ON** to launch the hourly collector (`cli.py watch --analyze --minute 4`) in Terminal.
+- Open **Portfolio** → click **Install Addon** (or run `./install_addon.sh`) → in WoW open AH/mail and run `/reload` → click **Refresh**.
+- Open **Search / Charts** → click **Index all names** to cache all active item names locally.
 
-Useful flags for `analyze` / `run`:
-- `--budget 500` — trading bankroll in gold (caps single-item allocation to 20–25% of budget)
-- `--min-roi 15` — minimum net ROI % after AH cut
-- `--lang ru` or `--lang en` — item localization (default: `ru`)
-- `--include-gear` — include non-commodity gear/recipes in addition to stackable commodities
-- `--fee 0.15` — override AH cut (auto-detected as `0.05` for faction AHs and `0.15` for Blackwater)
-
-### 4. Personal Trade Ledger (P&L)
+### 3. CLI Usage
 ```bash
-python3 cli.py trade add --item "Арканитовый слиток" --side buy --qty 5 --price 28.5
-python3 cli.py trade add --item "Арканитовый слиток" --side sell --qty 5 --price 33.0
-python3 cli.py trade pnl
-```
-
-### 5. Hourly Background Collection on macOS (`launchd`)
-Accumulating 12+ hourly snapshots enables `MARKET_DIP` detection and volume-delta turnover estimates:
-```bash
-python3 cli.py schedule > ~/Library/LaunchAgents/com.local.wow-ah-flipper.collector.plist
-launchctl load ~/Library/LaunchAgents/com.local.wow-ah-flipper.collector.plist
-```
-To stop the background collector:
-```bash
-launchctl unload ~/Library/LaunchAgents/com.local.wow-ah-flipper.collector.plist
+python3 cli.py collect                      # Download latest hourly snapshot
+python3 cli.py watch --analyze --minute 4   # Foreground hourly auto-collector
+python3 cli.py analyze --budget 83 --lang ru
+python3 cli.py backtest --budget 83 --horizons 1,3,6,12
 ```
 
 ## Running Tests
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -W error::ResourceWarning -m unittest discover -s tests -v
 ```
