@@ -706,6 +706,12 @@ export const PortfolioView: React.FC<Props> = ({
                       <td className="py-2.5 px-3 text-right font-mono">
                         <div className="text-white font-semibold">{primaryQty}</div>
                         <div className="text-[10px] text-slate-400">
+                          {pos.total_qty > primaryQty && (
+                            <span className="text-slate-300 mr-1">
+                              {lang === "ru" ? "Всего:" : "Tot:"}
+                              {pos.total_qty} ·
+                            </span>
+                          )}
                           {subTab !== "ah" && pos.qty_ah > 0 && `AH:${pos.qty_ah} `}
                           {subTab !== "bags" && pos.qty_bags > 0 && `Bag:${pos.qty_bags} `}
                           {pos.qty_bank > 0 && `Bank:${pos.qty_bank} `}

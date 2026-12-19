@@ -9,6 +9,24 @@ local frame = CreateFrame("Frame")
 local pendingCommodity = nil
 local lastCommodityUnitPrice = {}
 local itemNameToId = {}
+local requeryPending = false
+
+local function RequestOwnedAuctionsRefresh()
+  if not (C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions) then
+    return
+  end
+  if requeryPending then return end
+  requeryPending = true
+  local function doQuery()
+    requeryPending = false
+    pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.8, doQuery)
+  else
+    doQuery()
+  end
+end
 
 local function GetCharKey()
   local realm = GetRealmName() or "Unknown"
@@ -207,18 +225,18 @@ local function ScanOwnedAuctions()
       for _, auc in ipairs(owned) do
         local itemID = auc.itemKey and auc.itemKey.itemID
         local qty = auc.quantity or 1
-        local buyout = auc.buyoutAmount or 0
+        local buyout = (auc.buyoutAmount and auc.buyoutAmount > 0) and auc.buyoutAmount or (auc.bidAmount or 0)
         local isSold = (auc.status == 1)
-        if itemID and qty > 0 and buyout > 0 then
+        if itemID and qty > 0 then
           CacheItemName(itemID)
           local unitPrice = buyout
           if C_AuctionHouse.GetItemKeyInfo then
             local infoOk, keyInfo = pcall(C_AuctionHouse.GetItemKeyInfo, auc.itemKey)
-            if infoOk and keyInfo and keyInfo.isCommodity == false and qty > 1 then
+            if infoOk and keyInfo and keyInfo.isCommodity == false and qty > 1 and buyout > 0 then
               unitPrice = math.floor(buyout / qty)
             end
           end
-          if isSold then
+          if isSold and unitPrice > 0 then
             local aid = auc.auctionID and ("auc:" .. tostring(auc.auctionID)) or string.format("auc:%d:%d:%d", itemID, qty, unitPrice)
             RecordSale(aid, itemID, qty, unitPrice, "")
           end
@@ -331,6 +349,9 @@ frame:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
 frame:RegisterEvent("MAIL_SHOW")
 frame:RegisterEvent("MAIL_INBOX_UPDATE")
 frame:RegisterEvent("AUCTION_HOUSE_SHOW")
+frame:RegisterEvent("AUCTION_HOUSE_CLOSED")
+frame:RegisterEvent("AUCTION_HOUSE_AUCTION_CREATED")
+frame:RegisterEvent("AUCTION_CANCELED")
 frame:RegisterEvent("OWNED_AUCTIONS_UPDATED")
 frame:RegisterEvent("COMMODITY_PRICE_UPDATED")
 frame:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED")
@@ -348,9 +369,13 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
     ScanMail()
   elseif event == "AUCTION_HOUSE_SHOW" then
     ScanBags()
-    if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
-      pcall(C_AuctionHouse.QueryOwnedAuctions, {})
-    end
+    RequestOwnedAuctionsRefresh()
+  elseif event == "AUCTION_HOUSE_AUCTION_CREATED" or event == "AUCTION_CANCELED" then
+    ScanBags()
+    RequestOwnedAuctionsRefresh()
+  elseif event == "AUCTION_HOUSE_CLOSED" then
+    ScanOwnedAuctions()
+    ScanBags()
   elseif event == "OWNED_AUCTIONS_UPDATED" then
     ScanOwnedAuctions()
   elseif event == "COMMODITY_PRICE_UPDATED" then
