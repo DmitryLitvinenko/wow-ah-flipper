@@ -110,11 +110,14 @@ class TestDesktopV2Features(unittest.TestCase):
     self.storage = _seed_test_db(self.db_path)
 
     self.svc = srv_mod.FlipperService.__new__(srv_mod.FlipperService)
-    self.svc.settings = SimpleNamespace(region="eu", ruleset_id=1, house_id=113)
+    self.svc.settings = SimpleNamespace(region="eu", ruleset_id=1, house_id=113, client_id="", client_secret="")
     self.svc.storage = self.storage
     self.svc._cache_lock = srv_mod.threading.Lock()
     self.svc._history_cache = {}
     self.svc._swings_cache = {}
+    self.svc._blizz_client = None
+    self.svc._meta_inflight = set()
+    self.svc._meta_lock = srv_mod.threading.Lock()
 
   def tearDown(self) -> None:
     self.tmp.cleanup()
@@ -290,6 +293,46 @@ class TestDesktopV2Features(unittest.TestCase):
       fake_srv.shutdown.assert_called_once()
       mock_run.assert_not_called()
       srv_mod.RESTART_REQUESTED = False
+
+  def test_blizzard_item_meta_icons_quality_and_categories(self) -> None:
+    self.storage.save_item_meta(
+      [
+        {
+          "item_id": 1001,
+          "name_ru": "Запечатанное задание искусника",
+          "name_en": "Sealed Artisan's Writ",
+          "quality": "RARE",
+          "item_class_ru": "Расходуемые",
+          "item_class_en": "Consumable",
+          "sell_price": 0,
+          "icon_url": "https://render.worldofwarcraft.com/forever-eu/icons/56/134328.jpg",
+        },
+        {
+          "item_id": 1002,
+          "name_ru": "Эликсир духа",
+          "name_en": "Elixir of Spirit",
+          "quality": "COMMON",
+          "item_class_ru": "Расходуемые",
+          "item_class_en": "Consumable",
+          "sell_price": 150,
+          "icon_url": "https://render.worldofwarcraft.com/forever-eu/icons/56/134830.jpg",
+        },
+      ]
+    )
+
+    sc_ru = self.svc.get_scanner(budget_gold=100, min_roi=12, lang="ru")
+    by_id = {o["item_id"]: o for o in sc_ru["opportunities"]}
+    self.assertIn(1001, by_id)
+    self.assertEqual(by_id[1001]["quality"], "RARE")
+    self.assertEqual(by_id[1001]["category"], "Расходуемые")
+    self.assertTrue(by_id[1001]["icon_url"].endswith("134328.jpg"))
+    self.assertTrue(by_id[1001]["is_1c_deposit"])
+
+    ins_en = self.svc.get_item_inspector(1001, lang="en")
+    self.assertEqual(ins_en["name"], "Sealed Artisan's Writ")
+    self.assertEqual(ins_en["category"], "Consumable")
+    self.assertEqual(ins_en["quality"], "RARE")
+    self.assertTrue(ins_en["icon_url"].endswith("134328.jpg"))
 
 
 if __name__ == "__main__":

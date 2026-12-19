@@ -109,6 +109,18 @@ class MarketStorage:
           expires_at TEXT,
           created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS item_meta (
+          item_id INTEGER PRIMARY KEY,
+          name_ru TEXT NOT NULL DEFAULT '',
+          name_en TEXT NOT NULL DEFAULT '',
+          quality TEXT NOT NULL DEFAULT 'COMMON',
+          item_class_ru TEXT NOT NULL DEFAULT '',
+          item_class_en TEXT NOT NULL DEFAULT '',
+          sell_price INTEGER,
+          icon_url TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL
+        );
         """
       )
       self._migrate_orderbook_columns(conn)
@@ -598,3 +610,61 @@ class MarketStorage:
   def remove_blacklist(self, item_id: int) -> None:
     with self._connect() as conn:
       conn.execute("DELETE FROM blacklist WHERE item_id = ?", (item_id,))
+
+  def get_item_meta(self, item_ids: list[int]) -> dict[int, dict[str, Any]]:
+    if not item_ids:
+      return {}
+    placeholders = ",".join("?" for _ in item_ids)
+    with self._connect() as conn:
+      rows = conn.execute(
+        f"SELECT * FROM item_meta WHERE item_id IN ({placeholders})",
+        item_ids,
+      ).fetchall()
+    return {int(r["item_id"]): dict(r) for r in rows}
+
+  def save_item_meta(self, entries: list[dict[str, Any]]) -> None:
+    if not entries:
+      return
+    now = datetime.now(timezone.utc).isoformat()
+    meta_rows = [
+      (
+        int(e["item_id"]),
+        str(e.get("name_ru") or ""),
+        str(e.get("name_en") or ""),
+        str(e.get("quality") or "COMMON"),
+        str(e.get("item_class_ru") or ""),
+        str(e.get("item_class_en") or ""),
+        e.get("sell_price"),
+        str(e.get("icon_url") or ""),
+        now,
+      )
+      for e in entries
+    ]
+    locale_rows = []
+    for e in entries:
+      iid = int(e["item_id"])
+      sp = e.get("sell_price")
+      if e.get("name_ru"):
+        locale_rows.append((iid, "ru", str(e["name_ru"]), sp, now))
+      if e.get("name_en"):
+        locale_rows.append((iid, "en", str(e["name_en"]), sp, now))
+
+    with self._connect() as conn:
+      conn.executemany(
+        """
+        INSERT OR REPLACE INTO item_meta (
+          item_id, name_ru, name_en, quality, item_class_ru, item_class_en,
+          sell_price, icon_url, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        meta_rows,
+      )
+      if locale_rows:
+        conn.executemany(
+          """
+          INSERT OR REPLACE INTO item_locales (item_id, lang, name, vendor_price, updated_at)
+          VALUES (?, ?, ?, ?, ?)
+          """,
+          locale_rows,
+        )

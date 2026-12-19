@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import mimetypes
@@ -32,6 +33,7 @@ from ah_flipper.analytics import (
   compute_troll_filtered_stats,
   scan_1c_deposit_swings,
 )
+from ah_flipper.blizzard_api import BlizzardForeverClient
 from ah_flipper.config import load_blizzard_settings
 from ah_flipper.localization import ItemLocalizer
 from ah_flipper.orderbook import (
@@ -60,6 +62,105 @@ class FlipperService:
     self._cache_lock = threading.Lock()
     self._history_cache: dict[tuple[int, str], Any] = {}
     self._swings_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    self._blizz_client: BlizzardForeverClient | None = None
+    self._meta_inflight: set[int] = set()
+    self._meta_lock = threading.Lock()
+
+  def _get_blizz_client(self) -> BlizzardForeverClient | None:
+    if self._blizz_client is not None:
+      return self._blizz_client
+    cid = getattr(self.settings, "client_id", "")
+    csec = getattr(self.settings, "client_secret", "")
+    if not cid or not csec:
+      return None
+    self._blizz_client = BlizzardForeverClient(
+      client_id=cid,
+      client_secret=csec,
+      region=self.settings.region.lower(),
+      timeout_sec=10.0,
+    )
+    return self._blizz_client
+
+  def _fetch_and_store_meta(self, item_ids: list[int]) -> dict[int, dict[str, Any]]:
+    client = self._get_blizz_client()
+    if client is None or not item_ids:
+      return {}
+    fetched: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+      for res in pool.map(client.get_item_metadata, item_ids):
+        if res:
+          fetched.append(res)
+    if fetched:
+      self.storage.save_item_meta(fetched)
+      # Invalidate swings cache so newly resolved icons/categories appear cleanly
+      with self._cache_lock:
+        self._swings_cache.clear()
+    return {int(e["item_id"]): e for e in fetched}
+
+  def _ensure_item_meta(
+    self,
+    item_ids: list[int],
+    sync_limit: int = 12,
+  ) -> dict[int, dict[str, Any]]:
+    """Return cached Blizzard item_meta; fetch small batches sync and larger ones in background."""
+    unique_ids = list(dict.fromkeys(int(i) for i in item_ids if i))
+    if not unique_ids:
+      return {}
+    meta_map = self.storage.get_item_meta(unique_ids)
+    missing = [iid for iid in unique_ids if iid not in meta_map]
+    if not missing:
+      return meta_map
+
+    sync_batch = missing[:sync_limit]
+    async_batch = missing[sync_limit:sync_limit + 60]
+
+    if sync_batch:
+      try:
+        meta_map.update(self._fetch_and_store_meta(sync_batch))
+      except Exception:
+        pass
+
+    if async_batch:
+      to_run: list[int] = []
+      with self._meta_lock:
+        for iid in async_batch:
+          if iid not in self._meta_inflight:
+            self._meta_inflight.add(iid)
+            to_run.append(iid)
+      if to_run:
+        def _bg() -> None:
+          try:
+            self._fetch_and_store_meta(to_run)
+          finally:
+            with self._meta_lock:
+              for iid in to_run:
+                self._meta_inflight.discard(iid)
+        threading.Thread(target=_bg, daemon=True).start()
+
+    return meta_map
+
+  @staticmethod
+  def _apply_meta(row: dict[str, Any], meta_map: dict[int, dict[str, Any]], lang: str) -> dict[str, Any]:
+    meta = meta_map.get(int(row["item_id"]))
+    if not meta:
+      row.setdefault("icon_url", "")
+      row.setdefault("quality", "COMMON")
+      row.setdefault("category", "")
+      return row
+    official_name = meta.get("name_ru") if lang == "ru" else meta.get("name_en")
+    if official_name:
+      row["name"] = str(official_name)
+      if "localized_name" in row:
+        row["localized_name"] = str(official_name)
+    row["icon_url"] = str(meta.get("icon_url") or "")
+    row["quality"] = str(meta.get("quality") or "COMMON")
+    row["category"] = str(
+      (meta.get("item_class_ru") if lang == "ru" else meta.get("item_class_en")) or ""
+    )
+    if meta.get("sell_price") is not None:
+      row["vendor_price"] = meta["sell_price"]
+      row["is_1c_deposit"] = int(meta["sell_price"]) <= 0
+    return row
 
   def _resolve_locales_safe(self, item_ids: list[int], lang: str) -> dict[int, dict[str, Any]]:
     """Fetch locales from SQLite and opportunistically resolve missing names via Wowhead."""
@@ -192,10 +293,11 @@ class FlipperService:
 
     all_ids = list({o.item_id for o in opps} | {p.item_id for p in peaks})
     locales = self._resolve_locales_safe(all_ids, lang)
+    meta_map = self._ensure_item_meta([o.item_id for o in opps], sync_limit=15)
     opps = attach_localization(opps, locales)
     peaks = attach_sell_peak_localization(peaks, locales)
 
-    # Enrich scanner rows with unified troll-filtered stats (p05/Med/p95 + band position)
+    # Enrich scanner rows with unified troll-filtered stats (p05/Med/p95 + band position + Blizzard media)
     unified_opps: list[dict[str, Any]] = []
     for o in opps:
       raw = asdict(o)
@@ -203,20 +305,19 @@ class FlipperService:
         o.item_id, region, ruleset_id, house_id, limit=336, since_iso=since_iso
       )
       stats = compute_troll_filtered_stats(series)
-      unified_opps.append(
-        {
-          **raw,
-          "name": o.localized_name or f"Item #{o.item_id}",
-          "is_1c_deposit": not o.vendor_price or int(o.vendor_price) <= 0,
-          "current_min": o.buy_unit,
-          "target_price": o.target_sell_unit,
-          "min_p05": stats["min_p05"],
-          "median_hist": stats["median_hist"],
-          "max_p95": stats["max_p95"],
-          "range_position_pct": stats["range_position_pct"],
-          "zone": stats["zone"],
-        }
-      )
+      row = {
+        **raw,
+        "name": o.localized_name or f"Item #{o.item_id}",
+        "is_1c_deposit": not o.vendor_price or int(o.vendor_price) <= 0,
+        "current_min": o.buy_unit,
+        "target_price": o.target_sell_unit,
+        "min_p05": stats["min_p05"],
+        "median_hist": stats["median_hist"],
+        "max_p95": stats["max_p95"],
+        "range_position_pct": stats["range_position_pct"],
+        "zone": stats["zone"],
+      }
+      unified_opps.append(self._apply_meta(row, meta_map, lang))
 
     auctionator_str = build_auctionator_import_string("AHFlipperV2", opps)
     return {
@@ -262,14 +363,18 @@ class FlipperService:
         x["target_price"] = x["median_hist"]
         x["roi_pct"] = x["roi_to_med_pct"]
         x["qty_at_min"] = x["current_qty_at_min"]
+      meta_map = self._ensure_item_meta([int(x["item_id"]) for x in cached], sync_limit=15)
+      for x in cached:
+        self._apply_meta(x, meta_map, lang)
       if lang == "en" and cached:
         # Opportunistically resolve English names for top 30 swings if missing
-        top_ids = [int(x["item_id"]) for x in cached[:30]]
-        locs = self._resolve_locales_safe(top_ids, "en")
-        for x in cached:
-          loc = locs.get(int(x["item_id"]))
-          if loc and loc.get("name"):
-            x["name"] = str(loc["name"])
+        top_ids = [int(x["item_id"]) for x in cached[:30] if not x.get("icon_url")]
+        if top_ids:
+          locs = self._resolve_locales_safe(top_ids, "en")
+          for x in cached:
+            loc = locs.get(int(x["item_id"]))
+            if loc and loc.get("name"):
+              x["name"] = str(loc["name"])
       with self._cache_lock:
         if len(self._swings_cache) > 12:
           self._swings_cache.clear()
@@ -285,6 +390,7 @@ class FlipperService:
     entries = self.storage.list_watchlist()
     item_ids = [int(e["item_id"]) for e in entries]
     locales = self._resolve_locales_safe(item_ids, lang)
+    meta_map = self._ensure_item_meta(item_ids, sync_limit=15)
     muted_ids = self.storage.get_active_blacklisted_ids()
 
     enriched: list[dict[str, Any]] = []
@@ -303,25 +409,24 @@ class FlipperService:
       sell_hit = bool(target_sell and cur_min > 0 and cur_min >= int(target_sell))
       v_price = loc.get("vendor_price")
 
-      enriched.append(
-        {
-          "item_id": iid,
-          "name": str(loc.get("name") or f"Item #{iid}"),
-          "vendor_price": v_price,
-          "is_1c_deposit": not v_price or int(v_price) <= 0,
-          "is_muted": iid in muted_ids,
-          "tag": e["tag"],
-          "target_buy": target_buy,
-          "target_sell": target_sell,
-          "target_price": int(target_sell) if target_sell else stats["median_hist"],
-          "roi_pct": stats["roi_to_med_pct"],
-          "qty_at_min": stats["current_qty_at_min"],
-          "notes": e["notes"],
-          "buy_hit": buy_hit,
-          "sell_hit": sell_hit,
-          **stats,
-        }
-      )
+      row = {
+        "item_id": iid,
+        "name": str(loc.get("name") or f"Item #{iid}"),
+        "vendor_price": v_price,
+        "is_1c_deposit": not v_price or int(v_price) <= 0,
+        "is_muted": iid in muted_ids,
+        "tag": e["tag"],
+        "target_buy": target_buy,
+        "target_sell": target_sell,
+        "target_price": int(target_sell) if target_sell else stats["median_hist"],
+        "roi_pct": stats["roi_to_med_pct"],
+        "qty_at_min": stats["current_qty_at_min"],
+        "notes": e["notes"],
+        "buy_hit": buy_hit,
+        "sell_hit": sell_hit,
+        **stats,
+      }
+      enriched.append(self._apply_meta(row, meta_map, lang))
     return {"count": len(enriched), "items": enriched}
 
   def get_item_inspector(
@@ -340,8 +445,10 @@ class FlipperService:
     stats = compute_troll_filtered_stats(series)
     heatmap = compute_heatmap(series, utc_offset_hours=2)
     locales = self._resolve_locales_safe([item_id], lang)
+    meta_map = self._ensure_item_meta([item_id], sync_limit=1)
     loc = locales.get(item_id, {})
-    v_price = loc.get("vendor_price")
+    meta = meta_map.get(item_id) or {}
+    v_price = meta.get("sell_price") if meta.get("sell_price") is not None else loc.get("vendor_price")
 
     effective_buy = buy_price if (buy_price and buy_price > 0) else max(1, stats["current_min"] or stats["min_p05"])
     ladder = compute_auto_ladder(
@@ -355,9 +462,13 @@ class FlipperService:
     watched = {int(w["item_id"]): w for w in self.storage.list_watchlist()}
     muted = self.storage.get_active_blacklisted_ids()
 
+    official_name = (meta.get("name_ru") if lang == "ru" else meta.get("name_en")) or loc.get("name")
     return {
       "item_id": item_id,
-      "name": str(loc.get("name") or f"Item #{item_id}"),
+      "name": str(official_name or f"Item #{item_id}"),
+      "icon_url": str(meta.get("icon_url") or ""),
+      "quality": str(meta.get("quality") or "COMMON"),
+      "category": str((meta.get("item_class_ru") if lang == "ru" else meta.get("item_class_en")) or ""),
       "vendor_price": v_price,
       "is_1c_deposit": not v_price or int(v_price) <= 0,
       "in_watchlist": item_id in watched,

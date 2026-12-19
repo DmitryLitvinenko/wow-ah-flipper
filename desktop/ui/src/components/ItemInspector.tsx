@@ -121,12 +121,24 @@ export const ItemInspector: React.FC<Props> = ({
       <div className="flex h-full w-full max-w-4xl flex-col border-l border-[#23293a] bg-[#0e1118] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[#23293a] px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
+            {data?.icon_url && (
+              <img
+                src={data.icon_url}
+                alt=""
+                className="h-8 w-8 shrink-0 rounded-lg border border-[#2d364d] bg-[#0b0d12] object-cover"
+              />
+            )}
             <h2 className="truncate text-lg font-semibold text-white">
               {data?.name || `#${itemId}`}
             </h2>
             <span className="rounded bg-[#1a1f2e] px-2 py-0.5 font-mono text-xs text-slate-400">
               #{itemId}
             </span>
+            {data?.category && (
+              <span className="rounded bg-[#1a1f2e] px-2 py-0.5 text-xs text-slate-300">
+                {data.category}
+              </span>
+            )}
             {data?.is_1c_deposit && (
               <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 border border-emerald-500/30">
                 {t.badge1cFull}

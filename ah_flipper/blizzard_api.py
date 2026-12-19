@@ -48,6 +48,10 @@ class BlizzardForeverClient:
   def dynamic_namespace(self) -> str:
     return f"dynamic-forever-{self.region}"
 
+  @property
+  def static_namespace(self) -> str:
+    return f"static-forever-{self.region}"
+
   def get_access_token(self) -> str:
     """Acquire or reuse an OAuth2 client_credentials bearer token."""
     now = time.monotonic()
@@ -163,6 +167,48 @@ class BlizzardForeverClient:
     auctions = list((data or {}).get("auctions") or [])
     return AuctionFetchResult(auctions=auctions, last_modified=last_mod, not_modified=False)
 
+  def get_item_metadata(self, item_id: int) -> dict[str, Any] | None:
+    """Fetch official Blizzard Item & Media metadata (RU/EN names, quality, class, sell_price, icon)."""
+    try:
+      item, _, _ = self._get_json(
+        f"/data/wow/item/{int(item_id)}",
+        params={"namespace": self.static_namespace},
+        max_retries=2,
+      )
+    except Exception:
+      return None
+
+    icon_url = ""
+    try:
+      media, _, _ = self._get_json(
+        f"/data/wow/media/item/{int(item_id)}",
+        params={"namespace": self.static_namespace},
+        max_retries=2,
+      )
+      assets = media.get("assets") if isinstance(media, dict) else None
+      if isinstance(assets, list) and assets:
+        icon_url = str(assets[0].get("value") or "")
+    except Exception:
+      icon_url = ""
+
+    raw_name = item.get("name") or {}
+    raw_class = (item.get("item_class") or {}).get("name") or {}
+    quality = str((item.get("quality") or {}).get("type") or "COMMON").upper()
+    sell_price = item.get("sell_price")
+    if sell_price is not None:
+      sell_price = int(sell_price)
+
+    return {
+      "item_id": int(item_id),
+      "name_ru": str(raw_name.get("ru_RU") or raw_name.get("en_US") or ""),
+      "name_en": str(raw_name.get("en_US") or raw_name.get("en_GB") or raw_name.get("ru_RU") or ""),
+      "quality": quality,
+      "item_class_ru": str(raw_class.get("ru_RU") or raw_class.get("en_US") or ""),
+      "item_class_en": str(raw_class.get("en_US") or raw_class.get("ru_RU") or ""),
+      "sell_price": sell_price,
+      "icon_url": icon_url,
+    }
+
   def get_auctions(
     self,
     ruleset_id: int,
@@ -178,3 +224,45 @@ class BlizzardForeverClient:
       return AuctionFetchResult(auctions=[], last_modified=last_mod, not_modified=True)
     auctions = list((data or {}).get("auctions") or [])
     return AuctionFetchResult(auctions=auctions, last_modified=last_mod, not_modified=False)
+
+  def get_item_metadata(self, item_id: int) -> dict[str, Any] | None:
+    """Fetch official Blizzard Item & Media metadata (RU/EN names, quality, class, sell_price, icon)."""
+    try:
+      item, _, _ = self._get_json(
+        f"/data/wow/item/{int(item_id)}",
+        params={"namespace": self.static_namespace},
+        max_retries=2,
+      )
+    except Exception:
+      return None
+
+    icon_url = ""
+    try:
+      media, _, _ = self._get_json(
+        f"/data/wow/media/item/{int(item_id)}",
+        params={"namespace": self.static_namespace},
+        max_retries=2,
+      )
+      assets = media.get("assets") if isinstance(media, dict) else None
+      if isinstance(assets, list) and assets:
+        icon_url = str(assets[0].get("value") or "")
+    except Exception:
+      icon_url = ""
+
+    raw_name = item.get("name") or {}
+    raw_class = (item.get("item_class") or {}).get("name") or {}
+    quality = str((item.get("quality") or {}).get("type") or "COMMON").upper()
+    sell_price = item.get("sell_price")
+    if sell_price is not None:
+      sell_price = int(sell_price)
+
+    return {
+      "item_id": int(item_id),
+      "name_ru": str(raw_name.get("ru_RU") or raw_name.get("en_US") or ""),
+      "name_en": str(raw_name.get("en_US") or raw_name.get("en_GB") or raw_name.get("ru_RU") or ""),
+      "quality": quality,
+      "item_class_ru": str(raw_class.get("ru_RU") or raw_class.get("en_US") or ""),
+      "item_class_en": str(raw_class.get("en_US") or raw_class.get("ru_RU") or ""),
+      "sell_price": sell_price,
+      "icon_url": icon_url,
+    }

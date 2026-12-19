@@ -496,6 +496,7 @@ export default function App() {
                 favoriteIds={favoriteIds}
                 onSelectItem={setInspectItemId}
                 onToggleFavorite={handleToggleFavorite}
+                onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
               />
             </div>
           )}
@@ -540,6 +541,7 @@ export default function App() {
                 favoriteIds={favoriteIds}
                 onSelectItem={setInspectItemId}
                 onToggleFavorite={handleToggleFavorite}
+                onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
               />
             </div>
           )}
@@ -630,6 +632,7 @@ export default function App() {
                 favoriteIds={favoriteIds}
                 onSelectItem={setInspectItemId}
                 onToggleFavorite={handleToggleFavorite}
+                onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
               />
             </div>
           )}
