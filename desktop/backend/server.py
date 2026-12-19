@@ -422,6 +422,20 @@ class FlipperService:
       "items": rows,
     }
 
+  def search_items_enriched(
+    self,
+    query: str,
+    lang: str = "ru",
+    limit: int = 15,
+  ) -> list[dict[str, Any]]:
+    items = self.storage.search_items(query, lang=lang, limit=limit)
+    if not items and lang == "en":
+      items = self.storage.search_items(query, lang="ru", limit=limit)
+    meta_map = self._ensure_item_meta([int(x["item_id"]) for x in items], sync_limit=10)
+    for x in items:
+      self._apply_meta(x, meta_map, lang)
+    return items
+
   def get_watchlist_enriched(self, lang: str = "ru", since_iso: str | None = None) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
     entries = self.storage.list_watchlist()
@@ -734,9 +748,7 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/search":
         q = q_str("q", "")
         lang = q_str("lang", "ru")
-        items = SERVICE.storage.search_items(q, lang=lang, limit=30)
-        if not items and lang == "en":
-          items = SERVICE.storage.search_items(q, lang="ru", limit=30)
+        items = SERVICE.search_items_enriched(q, lang=lang, limit=15)
         self._send_json({"items": items})
         return
       if path.startswith("/api/item/"):

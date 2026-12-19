@@ -60,6 +60,7 @@ export const dict: Record<Lang, Record<string, string>> = {
     favoritesAdd: "Добавить",
     favoritesAdded: "Добавлено в избранное",
     favoritesRemoved: "Удалено из избранного",
+    favoritesSuggestions: "Популярные предложения",
     noSearchMatches: "Ничего не найдено в локальной базе.",
     // Unified Table Headers
     colItem: "Предмет",
@@ -190,6 +191,7 @@ export const dict: Record<Lang, Record<string, string>> = {
     favoritesAdd: "Add",
     favoritesAdded: "Added to Favorites",
     favoritesRemoved: "Removed from Favorites",
+    favoritesSuggestions: "Popular suggestions",
     noSearchMatches: "No matching items in local cache.",
     colItem: "Item",
     colNowMin: "Now",
