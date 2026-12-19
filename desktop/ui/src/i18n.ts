@@ -168,6 +168,11 @@ export const dict: Record<Lang, Record<string, string>> = {
     portEditCost: "Задать цену входа (в меди, напр. 120 = 1s 20c)",
     portSaved: "Сохранено",
     portAddonInstalledToast: "Аддон AHFlipperSync установлен! В игре сделай /reload",
+    portFilterTrading: "Торговые",
+    portFilterAh: "На аукционе",
+    portFilterUndercut: "Перебили",
+    portFilterStock: "Сумки / почта",
+    portFilterAll: "Всё",
   },
   en: {
     appTitle: "AH Flipper",
@@ -321,5 +326,10 @@ export const dict: Record<Lang, Record<string, string>> = {
     portEditCost: "Set avg buy price (copper, e.g. 120 = 1s 20c)",
     portSaved: "Saved",
     portAddonInstalledToast: "AHFlipperSync installed! Run /reload in WoW",
+    portFilterTrading: "Trading",
+    portFilterAh: "On AH",
+    portFilterUndercut: "Undercut",
+    portFilterStock: "Bags / Mail",
+    portFilterAll: "All",
   },
 };

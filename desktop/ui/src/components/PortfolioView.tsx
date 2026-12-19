@@ -16,11 +16,14 @@ import { dict, Lang } from "../i18n";
 interface Props {
   data: any;
   lang: Lang;
+  favoriteIds: Set<number>;
   onRefresh: () => Promise<void>;
   onSelectItem: (itemId: number) => void;
   onCopyName: (name: string) => void;
   onToast: (msg: string) => void;
 }
+
+type PortfolioFilter = "trading" | "ah" | "undercut" | "stock" | "all";
 
 const QUALITY_COLORS: Record<string, string> = {
   POOR: "text-slate-400",
@@ -51,6 +54,7 @@ function parseCopperInput(raw: string): number {
 export const PortfolioView: React.FC<Props> = ({
   data,
   lang,
+  favoriteIds,
   onRefresh,
   onSelectItem,
   onCopyName,
@@ -63,6 +67,7 @@ export const PortfolioView: React.FC<Props> = ({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editVal, setEditVal] = useState("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [filter, setFilter] = useState<PortfolioFilter>("trading");
 
   const summary = data?.summary || {
     cash_copper: 0,
@@ -74,7 +79,25 @@ export const PortfolioView: React.FC<Props> = ({
     undercut_count: 0,
     positions_count: 0,
   };
-  const positions: any[] = data?.positions || [];
+  const allPositions: any[] = data?.positions || [];
+  const isTradingItem = (p: any) =>
+    p.qty_ah > 0 || p.total_qty >= 5 || p.avg_buy_unit > 0 || favoriteIds.has(p.item_id);
+
+  const filterCounts = {
+    trading: allPositions.filter(isTradingItem).length,
+    ah: allPositions.filter((p) => p.qty_ah > 0).length,
+    undercut: allPositions.filter((p) => p.is_undercut).length,
+    stock: allPositions.filter((p) => p.qty_bags + p.qty_bank + p.qty_mail > 0).length,
+    all: allPositions.length,
+  };
+
+  const positions = allPositions.filter((p) => {
+    if (filter === "trading") return isTradingItem(p);
+    if (filter === "ah") return p.qty_ah > 0;
+    if (filter === "undercut") return Boolean(p.is_undercut);
+    if (filter === "stock") return p.qty_bags + p.qty_bank + p.qty_mail > 0;
+    return true;
+  });
 
   const handleInstall = async () => {
     setInstalling(true);
@@ -230,12 +253,42 @@ export const PortfolioView: React.FC<Props> = ({
 
       {/* Positions Table */}
       <div className="bg-[#111520] border border-[#1f2536] rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#1f2536] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[#1f2536] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-white">
               {tr.portTitle} ({positions.length})
             </h2>
             <p className="text-xs text-slate-400">{tr.portSub}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "trading", label: tr.portFilterTrading, count: filterCounts.trading },
+                { id: "ah", label: tr.portFilterAh, count: filterCounts.ah },
+                { id: "undercut", label: tr.portFilterUndercut, count: filterCounts.undercut },
+                { id: "stock", label: tr.portFilterStock, count: filterCounts.stock },
+                { id: "all", label: tr.portFilterAll, count: filterCounts.all },
+              ] as const
+            ).map((btn) => {
+              const active = filter === btn.id;
+              return (
+                <button
+                  key={btn.id}
+                  onClick={() => setFilter(btn.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center gap-1.5 ${
+                    active
+                      ? btn.id === "undercut"
+                        ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                        : "bg-indigo-500/20 text-indigo-200 border border-indigo-500/40"
+                      : "bg-[#151925] text-slate-400 border border-[#1f2536] hover:text-slate-200"
+                  }`}
+                >
+                  <span>{btn.label}</span>
+                  <span className="font-mono text-[10px] opacity-80">{btn.count}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

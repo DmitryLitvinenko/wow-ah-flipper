@@ -725,6 +725,7 @@ export default function App() {
             <PortfolioView
               data={portfolio}
               lang={lang}
+              favoriteIds={favoriteIds}
               onRefresh={async () => {
                 const pf = await api.portfolio(lang);
                 setPortfolio(pf);

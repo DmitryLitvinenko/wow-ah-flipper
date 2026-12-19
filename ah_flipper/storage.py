@@ -753,23 +753,27 @@ class MarketStorage:
     if not item_ids:
       return {}
     with self._connect() as conn:
-      snap = conn.execute(
+      snap_rows = conn.execute(
         """
-        SELECT id FROM snapshots
+        SELECT MAX(id) AS latest_id
+        FROM snapshots
         WHERE region = ? AND ruleset_id = ? AND house_id = ?
-        ORDER BY id DESC LIMIT 1
+        GROUP BY source_type
         """,
         (region, ruleset_id, house_id),
-      ).fetchone()
-      if not snap:
+      ).fetchall()
+      snap_ids = [int(r["latest_id"]) for r in snap_rows if r["latest_id"] is not None]
+      if not snap_ids:
         return {}
-      placeholders = ",".join("?" for _ in item_ids)
+      snap_ph = ",".join("?" for _ in snap_ids)
+      item_ph = ",".join("?" for _ in item_ids)
       rows = conn.execute(
         f"""
-        SELECT item_id, min_unit, qty_at_min, p10_unit, p25_unit, median_unit, total_qty, listings
+        SELECT snapshot_id, item_id, min_unit, qty_at_min, p10_unit, p25_unit, median_unit, total_qty, listings
         FROM orderbook
-        WHERE snapshot_id = ? AND item_id IN ({placeholders})
+        WHERE snapshot_id IN ({snap_ph}) AND item_id IN ({item_ph})
+        ORDER BY snapshot_id ASC
         """,
-        [int(snap["id"]), *item_ids],
+        [*snap_ids, *item_ids],
       ).fetchall()
     return {int(r["item_id"]): dict(r) for r in rows}

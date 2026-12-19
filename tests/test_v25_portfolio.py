@@ -271,6 +271,37 @@ class TestV25PortfolioAndAddon(unittest.TestCase):
       self.assertEqual(by_id[248698]["avg_buy_unit"], 110)
       self.assertEqual(by_id[248698]["cost_source"], "manual")
 
+  def test_latest_orderbook_map_reads_both_commodities_and_auctions_snapshots(self) -> None:
+    """Reproduces bug where a newer 'auctions' snapshot hid all 'commodities' market prices."""
+    with tempfile.TemporaryDirectory() as tmp:
+      storage = _seed_portfolio_db(Path(tmp) / "market.db")
+      ts2 = datetime(2026, 12, 19, 10, 1, tzinfo=timezone.utc).isoformat()
+      with storage._connect() as conn:
+        # Insert a newer 'auctions' (non-commodity) snapshot right after 'commodities'
+        cur = conn.execute(
+          """
+          INSERT INTO snapshots (
+            fetched_at, region, ruleset_id, house_id, source_type,
+            last_modified, raw_lots_count, items_count
+          )
+          VALUES (?, 'eu', 1, 113, 'auctions', ?, 100, 1)
+          """,
+          (ts2, ts2),
+        )
+        sid_auc = int(cur.lastrowid)
+        conn.execute(
+          "INSERT INTO orderbook VALUES (?, 6365, 0, 7500, 1, 7500, 7500, 7500, 7500, 1, 7500, 1, 2, 2)",
+          (sid_auc,),
+        )
+
+      mkt = storage.get_latest_orderbook_map("eu", 1, 113, [248698, 262890, 6365])
+      self.assertIn(248698, mkt, "Commodity #248698 must still have live market price")
+      self.assertEqual(mkt[248698]["min_unit"], 240)
+      self.assertIn(262890, mkt, "Commodity #262890 must still have live market price")
+      self.assertEqual(mkt[262890]["min_unit"], 255)
+      self.assertIn(6365, mkt, "Non-commodity #6365 must also have live market price")
+      self.assertEqual(mkt[6365]["min_unit"], 7500)
+
 
 if __name__ == "__main__":
   unittest.main()
