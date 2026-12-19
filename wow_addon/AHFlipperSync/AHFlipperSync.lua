@@ -3,10 +3,12 @@
 
 local ADDON_NAME = ...
 local MAX_PURCHASES = 500
+local MAX_SALES = 500
 
 local frame = CreateFrame("Frame")
 local pendingCommodity = nil
 local lastCommodityUnitPrice = {}
+local itemNameToId = {}
 
 local function GetCharKey()
   local realm = GetRealmName() or "Unknown"
@@ -16,7 +18,7 @@ end
 
 local function EnsureDB()
   AHFlipperSyncDB = AHFlipperSyncDB or {}
-  AHFlipperSyncDB.version = 1
+  AHFlipperSyncDB.version = 2
   AHFlipperSyncDB.characters = AHFlipperSyncDB.characters or {}
   local key = GetCharKey()
   local char = AHFlipperSyncDB.characters[key]
@@ -29,6 +31,8 @@ local function EnsureDB()
       mail = { money = 0, items = {} },
       auctions = {},
       purchases = {},
+      sales = {},
+      seen_sales = {},
     }
     AHFlipperSyncDB.characters[key] = char
   end
@@ -37,7 +41,53 @@ local function EnsureDB()
   char.mail = char.mail or { money = 0, items = {} }
   char.auctions = char.auctions or {}
   char.purchases = char.purchases or {}
+  char.sales = char.sales or {}
+  char.seen_sales = char.seen_sales or {}
   return char
+end
+
+local function CacheItemName(itemID)
+  if not itemID then return end
+  if GetItemInfo then
+    local name = GetItemInfo(itemID)
+    if name and name ~= "" then
+      itemNameToId[name] = itemID
+    end
+  end
+end
+
+local function RecordSale(tradeKey, itemID, qty, unitPrice, itemName)
+  if (not itemID or itemID <= 0) and itemName and itemNameToId[itemName] then
+    itemID = itemNameToId[itemName]
+  end
+  if (not itemID or itemID <= 0) and itemName and GetItemInfoInstant then
+    itemID = GetItemInfoInstant(itemName)
+  end
+  if not qty or qty <= 0 or not unitPrice or unitPrice <= 0 then
+    return
+  end
+  local char = EnsureDB()
+  if tradeKey and char.seen_sales[tradeKey] then
+    return
+  end
+  if tradeKey then
+    char.seen_sales[tradeKey] = time()
+  end
+  table.insert(char.sales, {
+    trade_key = tradeKey or "",
+    ts = time(),
+    item_id = itemID or 0,
+    item_name = itemName or "",
+    qty = qty,
+    unit_price = math.floor(unitPrice),
+  })
+  while #char.sales > MAX_SALES do
+    local removed = table.remove(char.sales, 1)
+    if removed and removed.trade_key and removed.trade_key ~= "" then
+      char.seen_sales[removed.trade_key] = nil
+    end
+  end
+  char.updated_at = time()
 end
 
 local function GetBagNumSlots(bag)
@@ -75,6 +125,7 @@ local function ScanBags()
       local itemID, count, isBound = GetSlotItem(bag, slot)
       if itemID and count > 0 and not isBound then
         items[itemID] = (items[itemID] or 0) + count
+        CacheItemName(itemID)
       end
     end
   end
@@ -93,6 +144,7 @@ local function ScanBank()
       local itemID, count, isBound = GetSlotItem(bag, slot)
       if itemID and count > 0 and not isBound then
         items[itemID] = (items[itemID] or 0) + count
+        CacheItemName(itemID)
       end
     end
   end
@@ -106,9 +158,23 @@ local function ScanMail()
   local items = {}
   local numItems = GetInboxNumItems and GetInboxNumItems() or 0
   for i = 1, numItems do
-    local _, _, _, _, money, _, _, hasItem = GetInboxHeaderInfo(i)
+    local _, _, _, _, money, _, daysLeft, hasItem = GetInboxHeaderInfo(i)
     if money and money > 0 then
       totalMoney = totalMoney + money
+    end
+    -- Detect AH sale invoices in mailbox automatically
+    if GetInboxInvoiceInfo then
+      local invType, itemName, playerName, bid, buyout, _, _, _, _, _, count = GetInboxInvoiceInfo(i)
+      if invType == "seller" and itemName then
+        local totalGross = (buyout and buyout > 0) and buyout or (bid or 0)
+        local qty = (count and count > 0) and count or 1
+        if totalGross > 0 then
+          local unitPrice = math.floor(totalGross / qty)
+          local dayBucket = math.floor((daysLeft or 0) * 10)
+          local key = string.format("mail:%s:%s:%d:%d:%d", itemName, playerName or "", qty, totalGross, dayBucket)
+          RecordSale(key, 0, qty, unitPrice, itemName)
+        end
+      end
     end
     if hasItem and hasItem > 0 then
       local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
@@ -122,6 +188,7 @@ local function ScanMail()
         end
         if itemID and count and count > 0 then
           items[itemID] = (items[itemID] or 0) + count
+          CacheItemName(itemID)
         end
       end
     end
@@ -143,7 +210,7 @@ local function ScanOwnedAuctions()
         local buyout = auc.buyoutAmount or 0
         local isSold = (auc.status == 1)
         if itemID and qty > 0 and buyout > 0 then
-          -- For commodities buyoutAmount is unit price; for non-commodities it's stack buyout
+          CacheItemName(itemID)
           local unitPrice = buyout
           if C_AuctionHouse.GetItemKeyInfo then
             local infoOk, keyInfo = pcall(C_AuctionHouse.GetItemKeyInfo, auc.itemKey)
@@ -151,7 +218,12 @@ local function ScanOwnedAuctions()
               unitPrice = math.floor(buyout / qty)
             end
           end
+          if isSold then
+            local aid = auc.auctionID and ("auc:" .. tostring(auc.auctionID)) or string.format("auc:%d:%d:%d", itemID, qty, unitPrice)
+            RecordSale(aid, itemID, qty, unitPrice, "")
+          end
           table.insert(list, {
+            auction_id = auc.auctionID or 0,
             item_id = itemID,
             qty = qty,
             unit_price = unitPrice,
@@ -166,12 +238,17 @@ local function ScanOwnedAuctions()
     for i = 1, num do
       local _, _, count, _, _, _, _, _, _, buyoutPrice, _, _, _, _, _, saleStatus, itemID = GetAuctionItemInfo("owner", i)
       if itemID and count and count > 0 and buyoutPrice and buyoutPrice > 0 then
+        local unitPrice = math.floor(buyoutPrice / count)
+        local isSold = (saleStatus == 1)
+        if isSold then
+          RecordSale(string.format("auc:%d:%d:%d", itemID, count, unitPrice), itemID, count, unitPrice, "")
+        end
         table.insert(list, {
           item_id = itemID,
           qty = count,
-          unit_price = math.floor(buyoutPrice / count),
+          unit_price = unitPrice,
           time_left = GetAuctionItemTimeLeft("owner", i) or 0,
-          sold = (saleStatus == 1),
+          sold = isSold,
         })
       end
     end
@@ -235,12 +312,13 @@ end
 local function PrintStatus()
   local char = EnsureDB()
   print(string.format(
-    "|cff00e5a0[AHFlipperSync]|r %s | Bags: %d | Bank: %d | AH: %d lots | Buys: %d (use /reload to flush to disk)",
+    "|cff00e5a0[AHFlipperSync]|r %s | Bags: %d | Bank: %d | AH: %d lots | Buys: %d | Sales: %d (/reload to flush)",
     FormatGold(char.money or 0),
     CountKeys(char.bags),
     CountKeys(char.bank),
     #char.auctions,
-    #char.purchases
+    #char.purchases,
+    #char.sales
   ))
 end
 
@@ -276,7 +354,6 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
   elseif event == "OWNED_AUCTIONS_UPDATED" then
     ScanOwnedAuctions()
   elseif event == "COMMODITY_PRICE_UPDATED" then
-    -- arg1 = updatedUnitPrice, arg2 = updatedTotalPrice
     if pendingCommodity and arg1 and arg1 > 0 then
       pendingCommodity.unit_price = arg1
       lastCommodityUnitPrice[pendingCommodity.item_id] = arg1

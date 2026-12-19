@@ -302,6 +302,90 @@ class TestV25PortfolioAndAddon(unittest.TestCase):
       self.assertIn(6365, mkt, "Non-commodity #6365 must also have live market price")
       self.assertEqual(mkt[6365]["min_unit"], 7500)
 
+  def test_trade_history_sync_dedup_sell_stats_and_memory_cap(self) -> None:
+    """TDD: purchases+sales sync into SQLite ledger, deduplicate, compute last/avg sell, and enforce FIFO cap."""
+    with tempfile.TemporaryDirectory() as tmp:
+      storage = _seed_portfolio_db(Path(tmp) / "market.db")
+      now_ts = int(datetime.now(timezone.utc).timestamp())
+      lua_with_sales = f"""
+      AHFlipperSyncDB = {{
+        ["version"] = 2,
+        ["characters"] = {{
+          ["Forever-EU - Thrall"] = {{
+            ["updated_at"] = {now_ts},
+            ["money"] = 900000,
+            ["bags"] = {{}},
+            ["bank"] = {{}},
+            ["mail"] = {{ ["money"] = 0, ["items"] = {{}} }},
+            ["auctions"] = {{
+              {{
+                ["auction_id"] = 9001,
+                ["item_id"] = 248698,
+                ["qty"] = 200,
+                ["unit_price"] = 285,
+                ["time_left"] = 3,
+                ["sold"] = false,
+              }},
+            }},
+            ["purchases"] = {{
+              {{ ["ts"] = {now_ts - 7200}, ["item_id"] = 248698, ["qty"] = 400, ["unit_price"] = 120 }},
+            }},
+            ["sales"] = {{
+              {{ ["trade_key"] = "auc:7001", ["ts"] = {now_ts - 3600}, ["item_id"] = 248698, ["qty"] = 100, ["unit_price"] = 250 }},
+              {{ ["trade_key"] = "auc:7002", ["ts"] = {now_ts - 1800}, ["item_id"] = 248698, ["qty"] = 100, ["unit_price"] = 290 }},
+            }},
+          }},
+        }},
+      }}
+      """
+      parsed = parse_lua_saved_variables(lua_with_sales)["AHFlipperSyncDB"]
+
+      # Sync twice -> must deduplicate cleanly (still 3 trades total: 1 buy + 2 sells)
+      res1 = build_portfolio_summary(
+        storage=storage, addon_db=parsed, region="eu", ruleset_id=1, house_id=113, lang="ru"
+      )
+      res2 = build_portfolio_summary(
+        storage=storage, addon_db=parsed, region="eu", ruleset_id=1, house_id=113, lang="ru"
+      )
+
+      history = res2["history"]
+      self.assertEqual(history["total_count"], 3)
+      self.assertEqual(history["max_limit"], 2000)
+      self.assertEqual(len(history["items"]), 3)
+
+      # Check sell stats attached to position #248698
+      pos = {p["item_id"]: p for p in res2["positions"]}[248698]
+      self.assertEqual(pos["last_sell_unit"], 290)
+      self.assertEqual(pos["avg_sell_unit"], 270)
+      self.assertEqual(pos["sell_count"], 2)
+
+      # Realized 24h profit:
+      # 100 * (250*0.95 - 120) + 100 * (290*0.95 - 120) = 100*(117.5) + 100*(155.5) = 27300c
+      self.assertGreater(history["stats_24h"]["sold_copper"], 50000)
+      self.assertGreater(history["stats_24h"]["realized_profit_copper"], 25000)
+
+      # Test strict FIFO memory cap (e.g. max_rows=5)
+      extra = [
+        {
+          "character": "Forever-EU - Thrall",
+          "side": "sell",
+          "trade_key": f"cap:{i}",
+          "ts": now_ts + i,
+          "item_id": 248698,
+          "qty": 1,
+          "unit_price": 200 + i,
+          "cost_unit": 120,
+        }
+        for i in range(10)
+      ]
+      storage.ingest_portfolio_trades(extra, max_rows=5)
+      capped_rows, capped_total = storage.list_portfolio_trades(limit=50)
+      self.assertEqual(capped_total, 5)
+      self.assertEqual(len(capped_rows), 5)
+      # Newest 5 kept (cap:9 .. cap:5)
+      self.assertEqual(capped_rows[0]["unit_price"], 209)
+      self.assertEqual(capped_rows[-1]["unit_price"], 205)
+
 
 if __name__ == "__main__":
   unittest.main()

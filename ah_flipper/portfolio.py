@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ADDON_SOURCE_DIR = PROJECT_ROOT / "wow_addon" / "AHFlipperSync"
 DEFAULT_WOW_DIR = "/Applications/World of Warcraft/_forever_"
 DEFAULT_GOAL_COPPER = 2_000_000  # 200g
+MAX_TRADE_HISTORY_ROWS = 2000
 
 
 class _LuaParser:
@@ -299,11 +301,13 @@ def build_portfolio_summary(
   my_ah_min: dict[int, int] = {}
   purchase_cost: dict[int, int] = {}
   purchase_qty: dict[int, int] = {}
+  raw_trades_to_ingest: list[dict[str, Any]] = []
 
   for char_name, cdata in characters.items():
     if not isinstance(cdata, dict):
       continue
-    char_names.append(str(char_name))
+    char_str = str(char_name)
+    char_names.append(char_str)
     last_sync_ts = max(last_sync_ts, int(cdata.get("updated_at") or 0))
     cash_copper += int(cdata.get("money") or 0)
 
@@ -339,13 +343,75 @@ def build_portfolio_summary(
       iid = int(buy.get("item_id") or 0)
       q = int(buy.get("qty") or 0)
       up = int(buy.get("unit_price") or 0)
+      ts_val = int(buy.get("ts") or last_sync_ts or int(time.time()))
       if iid <= 0 or q <= 0 or up <= 0:
         continue
       purchase_cost[iid] = purchase_cost.get(iid, 0) + q * up
       purchase_qty[iid] = purchase_qty.get(iid, 0) + q
+      tkey = str(buy.get("trade_key") or f"buy:{ts_val}:{iid}:{q}:{up}")
+      raw_trades_to_ingest.append(
+        {
+          "character": char_str,
+          "side": "buy",
+          "trade_key": tkey,
+          "ts": ts_val,
+          "item_id": iid,
+          "item_name": str(buy.get("item_name") or ""),
+          "qty": q,
+          "unit_price": up,
+          "cost_unit": up,
+        }
+      )
 
-  all_ids = sorted(set(bags_qty) | set(bank_qty) | set(mail_qty) | set(ah_qty))
+    for sale in _as_list(cdata.get("sales")):
+      if not isinstance(sale, dict):
+        continue
+      iid = int(sale.get("item_id") or 0)
+      q = int(sale.get("qty") or 0)
+      up = int(sale.get("unit_price") or 0)
+      ts_val = int(sale.get("ts") or last_sync_ts or int(time.time()))
+      iname = str(sale.get("item_name") or "")
+      if (iid <= 0 and not iname) or q <= 0 or up <= 0:
+        continue
+      tkey = str(sale.get("trade_key") or f"sell:{ts_val}:{iid or iname}:{q}:{up}")
+      raw_trades_to_ingest.append(
+        {
+          "character": char_str,
+          "side": "sell",
+          "trade_key": tkey,
+          "ts": ts_val,
+          "item_id": iid,
+          "item_name": iname,
+          "qty": q,
+          "unit_price": up,
+          "cost_unit": 0,
+        }
+      )
+
   manual_costs = storage.get_all_cost_basis()
+
+  # Attach known cost_unit to sales before ingesting into SQLite ledger
+  for tr in raw_trades_to_ingest:
+    if tr["side"] == "sell":
+      iid = int(tr["item_id"])
+      if iid in manual_costs and int(manual_costs[iid]["avg_buy_unit"]) > 0:
+        tr["cost_unit"] = int(manual_costs[iid]["avg_buy_unit"])
+      elif purchase_qty.get(iid, 0) > 0:
+        tr["cost_unit"] = int(round(purchase_cost[iid] / purchase_qty[iid]))
+
+  if raw_trades_to_ingest:
+    storage.ingest_portfolio_trades(raw_trades_to_ingest, max_rows=MAX_TRADE_HISTORY_ROWS)
+
+  sell_stats = storage.get_portfolio_sell_stats()
+  trade_rows, trade_total_count = storage.list_portfolio_trades(limit=250)
+
+  all_ids = sorted(
+    set(bags_qty)
+    | set(bank_qty)
+    | set(mail_qty)
+    | set(ah_qty)
+    | {int(r["item_id"]) for r in trade_rows if int(r["item_id"]) > 0}
+  )
   meta_map = storage.get_item_meta(all_ids)
   locales = storage.get_item_locales(all_ids, lang=lang)
   market_map = storage.get_latest_orderbook_map(region, ruleset_id, house_id, all_ids)
@@ -415,6 +481,7 @@ def build_portfolio_summary(
       (meta.get("item_class_ru") if lang == "ru" else meta.get("item_class_en")) or ""
     )
 
+    s_stat = sell_stats.get(iid, {})
     positions.append(
       {
         "item_id": iid,
@@ -431,6 +498,9 @@ def build_portfolio_summary(
         "avg_buy_unit": avg_buy_unit,
         "cost_source": cost_source,
         "breakeven_unit": breakeven_unit,
+        "last_sell_unit": int(s_stat.get("last_sell_unit") or 0),
+        "avg_sell_unit": int(s_stat.get("avg_sell_unit") or 0),
+        "sell_count": int(s_stat.get("sell_count") or 0),
         "my_ah_min_unit": my_min,
         "market_min_unit": mkt_min,
         "market_med_unit": mkt_med,
@@ -444,6 +514,71 @@ def build_portfolio_summary(
 
   # Sort: undercut items first, then by market value descending
   positions.sort(key=lambda r: (not r["is_undercut"], -r["market_value_copper"], -r["total_qty"]))
+
+  # Build enriched Trade History + 24h / 7d realized stats
+  now_ts = int(time.time())
+  cut_24h = now_ts - 86400
+  cut_7d = now_ts - 7 * 86400
+  stats_24h = {"bought_copper": 0, "sold_copper": 0, "realized_profit_copper": 0, "count": 0}
+  stats_7d = {"bought_copper": 0, "sold_copper": 0, "realized_profit_copper": 0, "count": 0}
+  history_items: list[dict[str, Any]] = []
+
+  for tr in trade_rows:
+    iid = int(tr["item_id"])
+    side = str(tr["side"])
+    q = int(tr["qty"])
+    up = int(tr["unit_price"])
+    ts_val = int(tr["ts"])
+    total_copper = q * up
+
+    # Resolve cost basis for realized P&L on sells
+    cost_u = int(tr["cost_unit"] or 0)
+    if side == "sell" and cost_u <= 0:
+      if iid in manual_costs and int(manual_costs[iid]["avg_buy_unit"]) > 0:
+        cost_u = int(manual_costs[iid]["avg_buy_unit"])
+      elif purchase_qty.get(iid, 0) > 0:
+        cost_u = int(round(purchase_cost[iid] / purchase_qty[iid]))
+
+    realized_profit: int | None = None
+    realized_roi: float | None = None
+    if side == "sell" and cost_u > 0:
+      net_unit = up * 0.95
+      realized_profit = int(round(q * (net_unit - cost_u)))
+      realized_roi = round(((net_unit - cost_u) / cost_u) * 100.0, 1)
+
+    for bucket, cutoff in ((stats_24h, cut_24h), (stats_7d, cut_7d)):
+      if ts_val >= cutoff:
+        bucket["count"] += 1
+        if side == "buy":
+          bucket["bought_copper"] += total_copper
+        else:
+          bucket["sold_copper"] += int(round(total_copper * 0.95))
+          if realized_profit is not None:
+            bucket["realized_profit_copper"] += realized_profit
+
+    meta = meta_map.get(iid, {})
+    loc = locales.get(iid) or {}
+    meta_name = (meta.get("name_ru") if lang == "ru" else meta.get("name_en")) or ""
+    tname = meta_name or loc.get("name") or tr.get("item_name") or (f"Item #{iid}" if iid > 0 else "Unknown")
+
+    history_items.append(
+      {
+        "id": int(tr["id"]),
+        "character": str(tr["character"]),
+        "side": side,
+        "ts": ts_val,
+        "item_id": iid,
+        "name": tname,
+        "icon_url": meta.get("icon_url") or "",
+        "quality": meta.get("quality") or "COMMON",
+        "qty": q,
+        "unit_price": up,
+        "total_copper": total_copper,
+        "cost_unit": cost_u,
+        "realized_profit_copper": realized_profit,
+        "realized_roi_pct": realized_roi,
+      }
+    )
 
   total_net_worth = cash_copper + inventory_market_copper + ah_market_copper
   progress_pct = round(min(100.0, (total_net_worth / goal_copper) * 100.0), 1) if goal_copper > 0 else 0.0
@@ -463,4 +598,11 @@ def build_portfolio_summary(
       "positions_count": len(positions),
     },
     "positions": positions,
+    "history": {
+      "total_count": trade_total_count,
+      "max_limit": MAX_TRADE_HISTORY_ROWS,
+      "stats_24h": stats_24h,
+      "stats_7d": stats_7d,
+      "items": history_items,
+    },
   }
