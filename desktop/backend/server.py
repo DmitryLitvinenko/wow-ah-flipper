@@ -60,6 +60,20 @@ WATCH_LOG_PATH = ROOT_DIR / "data" / "watch.log"
 LOCK_PATH = ROOT_DIR / "data" / "collect.lock"
 STATIC_DIR = ROOT_DIR / "desktop" / "ui" / "dist"
 MAX_DB_SIZE_MB = 2048.0
+DEFAULT_WATCH_MINUTE = 4
+
+
+def compute_next_snapshot_eta(
+  now_utc: datetime | None = None,
+  minute: int = DEFAULT_WATCH_MINUTE,
+) -> tuple[datetime, int]:
+  """Compute the next hourly watch snapshot timestamp (at :minute) and seconds remaining."""
+  now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+  candidate = now.replace(minute=int(minute), second=0, microsecond=0)
+  if candidate <= now:
+    candidate += timedelta(hours=1)
+  remaining = max(1, int(round((candidate - now).total_seconds())))
+  return candidate, remaining
 
 
 class FlipperService:
@@ -245,6 +259,8 @@ class FlipperService:
     except Exception:
       watch_running = False
 
+    next_dt, next_sec = compute_next_snapshot_eta(minute=DEFAULT_WATCH_MINUTE)
+
     return {
       "version": __version__,
       "region": region.upper(),
@@ -253,6 +269,9 @@ class FlipperService:
       "db_size_mb": db_size_mb,
       "db_limit_mb": MAX_DB_SIZE_MB,
       "db_usage_pct": db_usage_pct,
+      "watch_minute": DEFAULT_WATCH_MINUTE,
+      "next_snapshot_at": next_dt.isoformat(),
+      "next_snapshot_in_sec": next_sec,
       "db_warning": db_size_mb >= MAX_DB_SIZE_MB * 0.85,
       "watch_running": watch_running,
       "watch_log_tail": log_lines,

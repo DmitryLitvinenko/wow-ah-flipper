@@ -65,7 +65,25 @@ export default function App() {
   const [togglingWatch, setTogglingWatch] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [appState, setAppState] = useState<"running" | "restarting" | "stopped">("running");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const nextCountdown = useMemo(() => {
+    const targetIso = status?.next_snapshot_at;
+    if (!targetIso) return "—";
+    const diffSec = Math.floor((new Date(targetIso).getTime() - nowMs) / 1000);
+    if (diffSec <= 0) return t.collectingSoon;
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    const mStr = String(mins).padStart(2, "0");
+    const sStr = String(secs).padStart(2, "0");
+    return lang === "ru" ? `${mStr}м ${sStr}с` : `${mStr}m ${sStr}s`;
+  }, [status?.next_snapshot_at, nowMs, lang, t.collectingSoon]);
 
   const availableDates = useMemo(
     () => buildDateList(status?.min_date || "", status?.max_date || ""),
@@ -361,6 +379,18 @@ export default function App() {
           <div className="flex items-center justify-between text-[11px] text-slate-500">
             <span>{t.lastSnapshot}</span>
             <span className="font-mono">{formatLocalTime(status?.fetched_at)}</span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-slate-500">
+            <span>{t.nextSnapshot}</span>
+            <span
+              className={`font-mono ${
+                status?.watch_running ? "text-emerald-400" : "text-slate-500"
+              }`}
+            >
+              {status?.watch_running
+                ? nextCountdown
+                : `${nextCountdown} (${t.watchOffShort})`}
+            </span>
           </div>
           <div>
             <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
