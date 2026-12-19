@@ -126,6 +126,12 @@ class TestV33ChartTradeMarkers(unittest.TestCase):
     self.assertEqual(mp["trades"][0]["unit_price"], 7726)
     self.assertEqual(mp["trades"][1]["side"], "sell")
     self.assertEqual(mp["trades"][1]["qty"], 5)
+    self.assertEqual(insp["vendor_price"], 125)
+
+    # Portfolio position also includes vendor_price for icon hover tooltip
+    pf = self.svc.get_portfolio(lang="ru")
+    pos = {p["item_id"]: p for p in pf["positions"]}[3387]
+    self.assertEqual(pos["vendor_price"], 125)
 
 
 if __name__ == "__main__":

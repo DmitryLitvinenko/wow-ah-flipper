@@ -17,6 +17,7 @@ import { api } from "../api";
 import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
 import { dict, Lang, WEEKDAYS_RU } from "../i18n";
 import { InfoTip } from "./InfoTip";
+import { ItemIcon } from "./ItemIcon";
 
 interface Props {
   itemId: number | null;
@@ -172,13 +173,7 @@ export const ItemInspector: React.FC<Props> = ({
       >
         <div className="flex items-center justify-between border-b border-[#23293a] px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
-            {data?.icon_url && (
-              <img
-                src={data.icon_url}
-                alt=""
-                className="h-8 w-8 shrink-0 rounded-lg border border-[#2d364d] bg-[#0b0d12] object-cover"
-              />
-            )}
+            {data && <ItemIcon item={data} lang={lang} size="lg" />}
             <h2 className="truncate text-lg font-semibold text-white">
               {data?.name || `#${itemId}`}
             </h2>

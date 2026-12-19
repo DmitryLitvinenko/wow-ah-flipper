@@ -17,6 +17,7 @@ import {
 import { api } from "../api";
 import { formatCopper, formatLocalShortDateTime, formatLocalTime } from "../format";
 import { dict, Lang } from "../i18n";
+import { ItemIcon } from "./ItemIcon";
 
 interface Props {
   data: any;
@@ -657,16 +658,7 @@ export const PortfolioView: React.FC<Props> = ({
                       {/* 1. Item */}
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-2.5">
-                          {pos.icon_url ? (
-                            <img
-                              src={pos.icon_url}
-                              alt=""
-                              className="w-7 h-7 rounded border border-[#1f2536] shrink-0"
-                              loading="lazy"
-                            />
-                          ) : (
-                            <div className="w-7 h-7 rounded bg-[#1a2030] border border-[#1f2536] shrink-0" />
-                          )}
+                          <ItemIcon item={pos} lang={lang} size="md" />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className={`font-medium truncate max-w-[220px] ${qColor}`}>

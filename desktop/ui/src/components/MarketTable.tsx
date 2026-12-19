@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Star } from "lucide-react
 import { formatCopper, formatVol } from "../format";
 import { dict, Lang } from "../i18n";
 import { InfoTip } from "./InfoTip";
+import { ItemIcon } from "./ItemIcon";
 
 export interface UnifiedRow {
   item_id: number;
@@ -281,20 +282,7 @@ export const MarketTable: React.FC<Props> = ({
                   >
                     <td className="px-4 py-2.5 font-medium">
                       <div className="flex items-center gap-2.5">
-                        {item.icon_url ? (
-                          <img
-                            src={item.icon_url}
-                            alt=""
-                            loading="lazy"
-                            className={`h-7 w-7 shrink-0 rounded-md border ${borderColor} bg-[#0b0d12] object-cover`}
-                          />
-                        ) : (
-                          <div
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${borderColor} bg-[#181d2c] font-mono text-[9px] text-slate-500`}
-                          >
-                            AH
-                          </div>
-                        )}
+                        <ItemIcon item={item} lang={lang} size="md" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className={`truncate max-w-[210px] ${nameColor}`}>
