@@ -80,6 +80,31 @@ class TestV2AnalyticsAndStorage(unittest.TestCase):
     self.assertGreaterEqual(stats["current_min"], 150)
     self.assertLess(stats["roi_to_med_pct"], 50.0)
 
+  def test_zone_never_shows_accumulate_when_above_median(self) -> None:
+    """When current_min > median_hist (negative ROI), zone must NOT be ACCUMULATE."""
+    base = datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
+    series = []
+    # Skewed history: med=150, but early high p95=700; current=163 (> med, ROI=-12%)
+    prices = [700, 700, 680] + [150] * 16 + [163]
+    for i, px in enumerate(prices):
+      series.append(
+        {
+          "snapshot_id": i + 1,
+          "fetched_at": (base + timedelta(hours=i)).isoformat(),
+          "min_unit": px,
+          "qty_at_min": 50,
+          "p10_unit": px + 10,
+          "p25_unit": px + 20,
+          "median_unit": px + 30,
+          "total_qty": 3000 - i * 50,
+          "reset_cost_to_p10": 5000,
+          "reset_qty_to_p10": 30,
+        }
+      )
+    stats = compute_troll_filtered_stats(series)
+    self.assertLess(stats["roi_to_med_pct"], 0)
+    self.assertNotEqual(stats["zone"], "ACCUMULATE")
+
   def test_heatmap_and_auto_ladder_deterministic(self) -> None:
     base = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
     series = []

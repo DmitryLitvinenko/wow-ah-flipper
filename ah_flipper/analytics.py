@@ -150,18 +150,18 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
   meaningful_sales = [px for dq, px in drops if dq >= vol_threshold]
   max_real_sale = percentile(sorted(meaningful_sales), 0.95) if meaningful_sales else max_p95
 
-  span = max(1, max_p95 - min_p05)
-  range_pos = max(0.0, min(100.0, (cur_min - min_p05) / span * 100.0))
-  if range_pos <= 22.0:
-    zone = "ACCUMULATE"
-  elif range_pos >= 75.0:
-    zone = "SELL_ZONE"
-  else:
-    zone = "FAIR"
-
   swing_pct = ((max_p95 * 0.95 - min_p05) / min_p05 * 100.0) if min_p05 > 0 else 0.0
   roi_to_med = ((med_hist * 0.95 - cur_min) / cur_min * 100.0) if cur_min > 0 else 0.0
   roi_to_p75 = ((p75_hist * 0.95 - cur_min) / cur_min * 100.0) if cur_min > 0 else 0.0
+
+  span = max(1, max_p95 - min_p05)
+  range_pos = max(0.0, min(100.0, (cur_min - min_p05) / span * 100.0))
+  if range_pos <= 25.0 and cur_min < med_hist and roi_to_med > 0:
+    zone = "ACCUMULATE"
+  elif range_pos >= 75.0 or (med_hist > 0 and cur_min >= med_hist * 1.4):
+    zone = "SELL_ZONE"
+  else:
+    zone = "FAIR"
 
   wall_qty = int(latest.get("reset_qty_to_p10") or 0) or cur_q_min
   wall_cost = int(latest.get("reset_cost_to_p10") or 0) or (cur_q_min * cur_min)
