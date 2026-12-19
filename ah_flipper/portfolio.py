@@ -489,6 +489,7 @@ def build_portfolio_summary(
         "icon_url": meta.get("icon_url") or "",
         "quality": meta.get("quality") or "COMMON",
         "category": category,
+        "vendor_price": sell_price,
         "is_1c_deposit": is_1c,
         "qty_bags": qb,
         "qty_bank": qbk,

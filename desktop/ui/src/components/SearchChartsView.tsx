@@ -3,6 +3,7 @@ import { Database, LineChart, Loader2, Search, Star } from "lucide-react";
 import { api } from "../api";
 import { dict, Lang } from "../i18n";
 import { ItemInspector } from "./ItemInspector";
+import { ItemIcon } from "./ItemIcon";
 
 interface Props {
   lang: Lang;
@@ -175,16 +176,7 @@ export const SearchChartsView: React.FC<Props> = ({
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {item.icon_url ? (
-                          <img
-                            src={item.icon_url}
-                            alt=""
-                            className="w-7 h-7 rounded border border-[#242b3d] shrink-0"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="w-7 h-7 rounded bg-[#1a2030] border border-[#242b3d] shrink-0" />
-                        )}
+                        <ItemIcon item={item} lang={lang} size="md" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className={`text-xs font-medium truncate ${qColor}`}>

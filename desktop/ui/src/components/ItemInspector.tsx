@@ -5,6 +5,8 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceDot,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -15,6 +17,7 @@ import { api } from "../api";
 import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
 import { dict, Lang, WEEKDAYS_RU } from "../i18n";
 import { InfoTip } from "./InfoTip";
+import { ItemIcon } from "./ItemIcon";
 
 interface Props {
   itemId: number | null;
@@ -48,8 +51,16 @@ export const ItemInspector: React.FC<Props> = ({
     try {
       const res = await api.getItemInspector(id, lang, since, lim, q, bp);
       setData(res);
-      if (bp === undefined && res?.stats?.current_min) {
-        setBuyPriceInput(String(res.stats.current_min));
+      if (bp === undefined) {
+        const mp = res?.my_position;
+        if (mp?.avg_buy_unit > 0) {
+          setBuyPriceInput(String(mp.avg_buy_unit));
+        } else if (res?.stats?.current_min) {
+          setBuyPriceInput(String(res.stats.current_min));
+        }
+        if (mp?.total_qty > 0 && q === 100) {
+          setQty(mp.total_qty);
+        }
       }
     } finally {
       setLoading(false);
@@ -70,15 +81,42 @@ export const ItemInspector: React.FC<Props> = ({
   const stats = data?.stats;
   const heatmap = data?.heatmap;
   const ladder = data?.ladder;
+  const myPos = data?.my_position;
 
   const chartData = (data?.series || []).map((r: any) => ({
     ts: formatLocalShortDateTime(r.fetched_at),
+    epochSec: Math.floor(new Date(r.fetched_at).getTime() / 1000),
     min: r.min_unit,
     p10: r.p10_unit,
     p25: r.p25_unit || r.p10_unit,
     median: r.median_unit,
     qty: r.total_qty,
   }));
+
+  const tradeDots: Array<{ ts: string; price: number; side: string; qty: number }> = [];
+  if (myPos?.trades?.length && chartData.length) {
+    const firstEp = chartData[0].epochSec;
+    const lastEp = chartData[chartData.length - 1].epochSec;
+    for (const tr of myPos.trades) {
+      if (!tr.ts || !tr.unit_price) continue;
+      if (tr.ts < firstEp - 5400 || tr.ts > lastEp + 5400) continue;
+      let best = chartData[0];
+      let bestDiff = Math.abs(chartData[0].epochSec - tr.ts);
+      for (const pt of chartData) {
+        const d = Math.abs(pt.epochSec - tr.ts);
+        if (d < bestDiff) {
+          best = pt;
+          bestDiff = d;
+        }
+      }
+      tradeDots.push({
+        ts: best.ts,
+        price: tr.unit_price,
+        side: tr.side,
+        qty: tr.qty,
+      });
+    }
+  }
 
   const allCellPrices: number[] = [];
   if (heatmap?.matrix) {
@@ -135,13 +173,7 @@ export const ItemInspector: React.FC<Props> = ({
       >
         <div className="flex items-center justify-between border-b border-[#23293a] px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
-            {data?.icon_url && (
-              <img
-                src={data.icon_url}
-                alt=""
-                className="h-8 w-8 shrink-0 rounded-lg border border-[#2d364d] bg-[#0b0d12] object-cover"
-              />
-            )}
+            {data && <ItemIcon item={data} lang={lang} size="lg" />}
             <h2 className="truncate text-lg font-semibold text-white">
               {data?.name || `#${itemId}`}
             </h2>
@@ -250,6 +282,63 @@ export const ItemInspector: React.FC<Props> = ({
                 ))}
               </div>
 
+              {myPos && (
+                <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-4 font-mono">
+                    {myPos.avg_buy_unit > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-sky-400" />
+                        <span className="font-sans text-slate-400">
+                          {lang === "ru" ? "Закуплено:" : "Bought:"}
+                        </span>
+                        <span className="font-semibold text-sky-300">
+                          {myPos.bought_qty} {t.qtyShort} @ {formatCopper(myPos.avg_buy_unit)}
+                        </span>
+                        {myPos.breakeven_unit > 0 && (
+                          <span className="text-[11px] text-slate-400">
+                            ({lang === "ru" ? "Б/у:" : "B/E:"} {formatCopper(myPos.breakeven_unit)})
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {myPos.qty_ah > 0 && myPos.my_ah_min_unit > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-amber-400" />
+                        <span className="font-sans text-slate-400">
+                          {lang === "ru" ? "На ауке:" : "On AH:"}
+                        </span>
+                        <span className="font-semibold text-amber-300">
+                          {myPos.qty_ah} {t.qtyShort} @ {formatCopper(myPos.my_ah_min_unit)}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-sans ${
+                            myPos.is_undercut
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-emerald-500/15 text-emerald-300"
+                          }`}
+                        >
+                          {myPos.is_undercut
+                            ? lang === "ru"
+                              ? "ПЕРЕБИЛИ"
+                              : "UNDERCUT"
+                            : lang === "ru"
+                            ? "ТОП"
+                            : "TOP"}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  {myPos.total_qty > 0 && (
+                    <div className="font-mono text-[11px] text-slate-400">
+                      {lang === "ru" ? "Всего на руках:" : "Total held:"}{" "}
+                      <span className="text-white font-semibold">
+                        {myPos.total_qty} {t.qtyShort}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-medium text-white">
@@ -301,6 +390,45 @@ export const ItemInspector: React.FC<Props> = ({
                       <Line type="monotone" dataKey="p10" name="P10" stroke="#60a5fa" strokeWidth={1.5} dot={false} />
                       <Line type="monotone" dataKey="p25" name="P25" stroke="#a78bfa" strokeWidth={1.5} dot={false} />
                       <Line type="monotone" dataKey="median" name={t.inspMedian} stroke="#f59e0b" strokeWidth={1.2} strokeDasharray="4 4" dot={false} />
+                      {myPos?.avg_buy_unit > 0 && (
+                        <ReferenceLine
+                          y={myPos.avg_buy_unit}
+                          stroke="#38bdf8"
+                          strokeDasharray="5 4"
+                          strokeWidth={1.5}
+                          label={{
+                            value: `${lang === "ru" ? "Купил" : "Buy"}: ${formatCopper(myPos.avg_buy_unit)} (×${myPos.bought_qty})`,
+                            position: "insideTopRight",
+                            fill: "#38bdf8",
+                            fontSize: 10,
+                          }}
+                        />
+                      )}
+                      {myPos?.qty_ah > 0 && myPos?.my_ah_min_unit > 0 && (
+                        <ReferenceLine
+                          y={myPos.my_ah_min_unit}
+                          stroke="#fbbf24"
+                          strokeDasharray="3 3"
+                          strokeWidth={1.5}
+                          label={{
+                            value: `${lang === "ru" ? "Мой лот" : "My lot"}: ${formatCopper(myPos.my_ah_min_unit)} (×${myPos.qty_ah})`,
+                            position: "insideBottomRight",
+                            fill: "#fbbf24",
+                            fontSize: 10,
+                          }}
+                        />
+                      )}
+                      {tradeDots.map((dot, idx) => (
+                        <ReferenceDot
+                          key={`${dot.side}-${dot.ts}-${idx}`}
+                          x={dot.ts}
+                          y={dot.price}
+                          r={5}
+                          fill={dot.side === "buy" ? "#38bdf8" : "#34d399"}
+                          stroke="#ffffff"
+                          strokeWidth={1.5}
+                        />
+                      ))}
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
