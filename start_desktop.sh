@@ -8,7 +8,8 @@ cd "$ROOT_DIR"
 pkill -f "desktop/backend/server.py" 2>/dev/null || true
 sleep 0.4
 
-echo "Starting WoW AH Flipper Desktop v2.0..."
+APP_VER="$(python3 -c 'from ah_flipper import __version__; print(__version__)' 2>/dev/null || echo '3.2.0')"
+echo "Starting WoW AH Flipper Desktop v${APP_VER}..."
 python3 desktop/backend/server.py --port 8741 &
 API_PID=$!
 

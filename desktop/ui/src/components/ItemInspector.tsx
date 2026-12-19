@@ -22,7 +22,8 @@ interface Props {
   since: string;
   isFavorite: boolean;
   onToggleFavorite: (itemId: number) => void;
-  onClose: () => void;
+  onClose?: () => void;
+  inline?: boolean;
 }
 
 export const ItemInspector: React.FC<Props> = ({
@@ -32,6 +33,7 @@ export const ItemInspector: React.FC<Props> = ({
   isFavorite,
   onToggleFavorite,
   onClose,
+  inline = false,
 }) => {
   const t = dict[lang];
   const [data, setData] = useState<any>(null);
@@ -117,8 +119,20 @@ export const ItemInspector: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-4xl flex-col border-l border-[#23293a] bg-[#0e1118] shadow-2xl">
+    <div
+      className={
+        inline
+          ? "rounded-2xl border border-[#1f2536] bg-[#0e1118] overflow-hidden"
+          : "fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
+      }
+    >
+      <div
+        className={
+          inline
+            ? "flex w-full flex-col bg-[#0e1118]"
+            : "flex h-full w-full max-w-4xl flex-col border-l border-[#23293a] bg-[#0e1118] shadow-2xl"
+        }
+      >
         <div className="flex items-center justify-between border-b border-[#23293a] px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
             {data?.icon_url && (
@@ -164,12 +178,14 @@ export const ItemInspector: React.FC<Props> = ({
               <Copy className="h-3.5 w-3.5" />
               {copied ? t.inspCopied : t.inspCopy}
             </button>
-            <button
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-[#1a1f2e] hover:text-white"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            {!inline && onClose && (
+              <button
+                onClick={onClose}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-[#1a1f2e] hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            )}
           </div>
         </div>
 
