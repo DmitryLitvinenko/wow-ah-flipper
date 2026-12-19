@@ -599,6 +599,35 @@ class FlipperService:
     watched = {int(w["item_id"]): w for w in self.storage.list_watchlist()}
     muted = self.storage.get_active_blacklisted_ids()
 
+    my_position: dict[str, Any] | None = None
+    try:
+      pf = self.get_portfolio(lang=lang)
+      pos = next((p for p in pf.get("positions", []) if int(p["item_id"]) == int(item_id)), None)
+      item_trades = self.storage.list_item_trades(item_id, limit=100)
+      bought_qty = sum(int(tr["qty"]) for tr in item_trades if tr.get("side") == "buy")
+      if pos or item_trades:
+        pos = pos or {}
+        avg_buy = int(pos.get("avg_buy_unit") or 0)
+        if avg_buy <= 0 and bought_qty > 0:
+          tot_c = sum(int(tr["qty"]) * int(tr["unit_price"]) for tr in item_trades if tr.get("side") == "buy")
+          avg_buy = int(round(tot_c / bought_qty))
+        my_position = {
+          "qty_ah": int(pos.get("qty_ah") or 0),
+          "qty_bags": int(pos.get("qty_bags") or 0),
+          "qty_bank": int(pos.get("qty_bank") or 0),
+          "qty_mail": int(pos.get("qty_mail") or 0),
+          "total_qty": int(pos.get("total_qty") or 0),
+          "bought_qty": bought_qty if bought_qty > 0 else int(pos.get("total_qty") or 0),
+          "avg_buy_unit": avg_buy,
+          "breakeven_unit": int(pos.get("breakeven_unit") or (int(-(-avg_buy // 0.95)) if avg_buy > 0 else 0)),
+          "my_ah_min_unit": int(pos.get("my_ah_min_unit") or 0),
+          "is_undercut": bool(pos.get("is_undercut")),
+          "undercut_diff_copper": int(pos.get("undercut_diff_copper") or 0),
+          "trades": item_trades,
+        }
+    except Exception:
+      my_position = None
+
     official_name = (meta.get("name_ru") if lang == "ru" else meta.get("name_en")) or loc.get("name")
     return {
       "item_id": item_id,
@@ -611,6 +640,7 @@ class FlipperService:
       "in_watchlist": item_id in watched,
       "watchlist_entry": watched.get(item_id),
       "is_muted": item_id in muted,
+      "my_position": my_position,
       "stats": stats,
       "heatmap": heatmap,
       "ladder": ladder,

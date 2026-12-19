@@ -860,6 +860,20 @@ class MarketStorage:
       ).fetchall()
     return [dict(r) for r in rows], total
 
+  def list_item_trades(self, item_id: int, limit: int = 100) -> list[dict[str, Any]]:
+    with self._connect() as conn:
+      rows = conn.execute(
+        """
+        SELECT side, ts, qty, unit_price, cost_unit
+        FROM portfolio_trades
+        WHERE item_id = ?
+        ORDER BY ts ASC, id ASC
+        LIMIT ?
+        """,
+        (int(item_id), int(limit)),
+      ).fetchall()
+    return [dict(r) for r in rows]
+
   def get_portfolio_sell_stats(self) -> dict[int, dict[str, Any]]:
     """Return last_sell_unit, avg_sell_unit, sell_count per item_id from portfolio_trades."""
     with self._connect() as conn:
