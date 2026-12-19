@@ -1,4 +1,4 @@
--- AHFlipperSync v2.5.0
+-- AHFlipperSync v3.0.0
 -- Passive, zero-UI SavedVariables sync for AH Flipper Desktop (WoW Forever / Classic)
 
 local ADDON_NAME = ...
