@@ -41,6 +41,45 @@ class TestV2AnalyticsAndStorage(unittest.TestCase):
     self.assertLess(stats["max_p95"], 1000)
     self.assertGreater(stats["est_daily_vol"], 200)
 
+  def test_bait_2c_listing_does_not_inflate_current_roi(self) -> None:
+    """Reproduces #262890 at 02:05 where 7 bait units at 2c inflated ROI to +7072%."""
+    base = datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
+    series = []
+    for i in range(20):
+      series.append(
+        {
+          "snapshot_id": i + 1,
+          "fetched_at": (base + timedelta(hours=i)).isoformat(),
+          "min_unit": 150,
+          "qty_at_min": 40,
+          "p10_unit": 200,
+          "p25_unit": 244,
+          "median_unit": 350,
+          "total_qty": 5800 - i * 100,
+          "reset_cost_to_p10": 80000,
+          "reset_qty_to_p10": 500,
+        }
+      )
+    # Final snapshot has a 2c bait lot (7 pcs) while real wall up to p10 (200c) averages 163c
+    series.append(
+      {
+        "snapshot_id": 21,
+        "fetched_at": (base + timedelta(hours=20)).isoformat(),
+        "min_unit": 2,
+        "qty_at_min": 7,
+        "p10_unit": 200,
+        "p25_unit": 244,
+        "median_unit": 889,
+        "total_qty": 5843,
+        "reset_cost_to_p10": 81084,
+        "reset_qty_to_p10": 497,
+      }
+    )
+
+    stats = compute_troll_filtered_stats(series)
+    self.assertGreaterEqual(stats["current_min"], 150)
+    self.assertLess(stats["roi_to_med_pct"], 50.0)
+
   def test_heatmap_and_auto_ladder_deterministic(self) -> None:
     base = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
     series = []

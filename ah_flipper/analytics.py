@@ -93,7 +93,7 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
     }
 
   latest = series[-1]
-  cur_min = int(latest["min_unit"])
+  raw_min = int(latest["min_unit"])
   cur_p10 = int(latest["p10_unit"])
   cur_p25 = int(latest.get("p25_unit") or cur_p10)
   cur_med = int(latest["median_unit"])
@@ -103,7 +103,7 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
   # Use min_unit series trimmed at p05/p95 to reject 1c dumps & 999g troll walls.
   mins = sorted(int(r["min_unit"]) for r in series if int(r["min_unit"]) > 0)
   p10s = sorted(int(r["p10_unit"]) for r in series if int(r["p10_unit"]) > 0)
-  base_vals = mins or [cur_min]
+  base_vals = mins or [raw_min]
 
   min_p05 = percentile(base_vals, 0.05)
   p10_hist = percentile(base_vals, 0.10)
@@ -111,6 +111,21 @@ def compute_troll_filtered_stats(series: list[dict[str, Any]]) -> dict[str, Any]
   med_hist = int(statistics.median(base_vals))
   p75_hist = percentile(base_vals, 0.75)
   max_p95 = percentile(p10s or base_vals, 0.95)
+
+  # Reject tiny bait/troll lots (e.g., 7 units at 2c when p10 is 2s)
+  reset_qty_p10 = int(latest.get("reset_qty_to_p10") or 0)
+  reset_cost_p10 = int(latest.get("reset_cost_to_p10") or 0)
+  is_tiny_bait = (
+    cur_q_min <= max(30, int(cur_qty * 0.02))
+    and (
+      (cur_p10 > 0 and raw_min < cur_p10 * 0.35)
+      or (min_p05 > 0 and raw_min < min_p05 * 0.35)
+    )
+  )
+  if is_tiny_bait:
+    cur_min = int(round(reset_cost_p10 / reset_qty_p10)) if reset_qty_p10 > 0 else cur_p10
+  else:
+    cur_min = raw_min
 
   # Estimate daily turnover and real sales ceiling from negative qty deltas.
   drops: list[tuple[int, int]] = []
@@ -381,7 +396,7 @@ def scan_1c_deposit_swings(
       LEFT JOIN item_locales l_req ON l_req.item_id = o.item_id AND l_req.lang = ?
       WHERE o.snapshot_id = ?
         AND o.total_qty >= 40
-        AND o.min_unit >= 30
+        AND (o.min_unit >= 30 OR o.p10_unit >= 30)
       """,
       (lang, latest_id),
     ).fetchall()
