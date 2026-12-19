@@ -896,3 +896,70 @@ class MarketStorage:
         "sell_count": s["sell_count"],
       }
     return out
+
+  def get_uncached_orderbook_item_ids(
+    self,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+    limit: int = 2000,
+  ) -> list[int]:
+    """Return active commodities item_ids from latest snapshot missing from item_meta."""
+    with self._connect() as conn:
+      snap = conn.execute(
+        """
+        SELECT id FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ? AND source_type = 'commodities'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchone()
+      if not snap:
+        return []
+      rows = conn.execute(
+        """
+        SELECT o.item_id
+        FROM orderbook o
+        LEFT JOIN item_meta m ON m.item_id = o.item_id
+        WHERE o.snapshot_id = ? AND (m.item_id IS NULL OR m.name_ru = '')
+        ORDER BY o.listings DESC, o.total_qty DESC
+        LIMIT ?
+        """,
+        (int(snap["id"]), int(limit)),
+      ).fetchall()
+    return [int(r["item_id"]) for r in rows]
+
+  def get_catalog_coverage(
+    self,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+  ) -> dict[str, int]:
+    """Return total active commodities count vs indexed count in item_meta."""
+    with self._connect() as conn:
+      snap = conn.execute(
+        """
+        SELECT id FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ? AND source_type = 'commodities'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchone()
+      if not snap:
+        return {"total_commodities": 0, "indexed_commodities": 0}
+      sid = int(snap["id"])
+      total = int(
+        conn.execute("SELECT COUNT(*) FROM orderbook WHERE snapshot_id = ?", (sid,)).fetchone()[0]
+      )
+      indexed = int(
+        conn.execute(
+          """
+          SELECT COUNT(*)
+          FROM orderbook o
+          JOIN item_meta m ON m.item_id = o.item_id
+          WHERE o.snapshot_id = ? AND m.name_ru != ''
+          """,
+          (sid,),
+        ).fetchone()[0]
+      )
+    return {"total_commodities": total, "indexed_commodities": indexed}

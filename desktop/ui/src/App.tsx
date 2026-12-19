@@ -21,8 +21,9 @@ import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
 import { MarketTable } from "./components/MarketTable";
 import { PortfolioView } from "./components/PortfolioView";
+import { SearchChartsView } from "./components/SearchChartsView";
 
-type Tab = "scanner" | "swings" | "anomalies" | "favorites" | "portfolio";
+type Tab = "scanner" | "swings" | "anomalies" | "favorites" | "portfolio" | "search";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -336,6 +337,11 @@ export default function App() {
               label: t.navPortfolio,
               icon: Wallet,
               count: portfolio?.summary?.positions_count,
+            },
+            {
+              id: "search",
+              label: t.navSearch,
+              icon: Search,
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -765,6 +771,16 @@ export default function App() {
                 navigator.clipboard?.writeText(name).catch(() => {});
                 notify(`${t.toastCopiedItem} ${name}`);
               }}
+              onToast={notify}
+            />
+          )}
+
+          {tab === "search" && (
+            <SearchChartsView
+              lang={lang}
+              since={sinceDate}
+              favoriteIds={favoriteIds}
+              onToggleFavorite={handleToggleFavorite}
               onToast={notify}
             />
           )}

@@ -266,3 +266,58 @@ class BlizzardForeverClient:
       "sell_price": sell_price,
       "icon_url": icon_url,
     }
+
+
+  def search_items_by_name(
+    self,
+    query: str,
+    lang: str = "ru",
+    limit: int = 12,
+  ) -> list[dict[str, Any]]:
+    """Search official Blizzard Static Item Search API by RU or EN name."""
+    q = (query or "").strip()
+    if len(q) < 2:
+      return []
+    locale_key = "ru_RU" if lang == "ru" else "en_US"
+    try:
+      payload, _, _ = self._get_json(
+        "/data/wow/search/item",
+        params={
+          "namespace": self.static_namespace,
+          f"name.{locale_key}": q,
+          "orderby": "id",
+          "_pageSize": str(max(1, min(25, int(limit)))),
+        },
+        max_retries=2,
+      )
+    except Exception:
+      return []
+
+    results = (payload or {}).get("results") or []
+    out: list[dict[str, Any]] = []
+    for entry in results:
+      data = entry.get("data") if isinstance(entry, dict) else None
+      if not isinstance(data, dict):
+        continue
+      iid = int(data.get("id") or 0)
+      if iid <= 0:
+        continue
+      raw_name = data.get("name") or {}
+      raw_class = (data.get("item_class") or {}).get("name") or {}
+      quality = str((data.get("quality") or {}).get("type") or "COMMON").upper()
+      sell_price = data.get("sell_price")
+      if sell_price is not None:
+        sell_price = int(sell_price)
+      out.append(
+        {
+          "item_id": iid,
+          "name_ru": str(raw_name.get("ru_RU") or raw_name.get("en_US") or ""),
+          "name_en": str(raw_name.get("en_US") or raw_name.get("en_GB") or raw_name.get("ru_RU") or ""),
+          "quality": quality,
+          "item_class_ru": str(raw_class.get("ru_RU") or raw_class.get("en_US") or ""),
+          "item_class_en": str(raw_class.get("en_US") or raw_class.get("ru_RU") or ""),
+          "sell_price": sell_price,
+          "icon_url": "",
+        }
+      )
+    return out

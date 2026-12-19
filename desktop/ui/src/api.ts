@@ -117,4 +117,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ wow_dir }),
     }),
+  catalogStatus: () => req<any>("/api/catalog/status"),
+  syncCatalog: () => req<any>("/api/catalog/sync", { method: "POST", body: "{}" }),
 };

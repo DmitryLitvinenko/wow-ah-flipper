@@ -88,6 +88,7 @@ class FlipperService:
     self._blizz_client: BlizzardForeverClient | None = None
     self._meta_inflight: set[int] = set()
     self._meta_lock = threading.Lock()
+    self._catalog_syncing = False
 
   def _get_blizz_client(self) -> BlizzardForeverClient | None:
     if self._blizz_client is not None:
@@ -455,13 +456,71 @@ class FlipperService:
     lang: str = "ru",
     limit: int = 15,
   ) -> list[dict[str, Any]]:
-    items = self.storage.search_items(query, lang=lang, limit=limit)
+    q = (query or "").strip()
+    items = self.storage.search_items(q, lang=lang, limit=limit)
     if not items and lang == "en":
-      items = self.storage.search_items(query, lang="ru", limit=limit)
+      items = self.storage.search_items(q, lang="ru", limit=limit)
+
+    # Live Blizzard Item Search API fallback when local cache has no matches yet
+    if len(q) >= 2 and not q.isdigit() and len(items) == 0:
+      client = self._get_blizz_client()
+      if client is not None and hasattr(client, "search_items_by_name"):
+        try:
+          remote = client.search_items_by_name(q, lang=lang, limit=12)
+          if remote:
+            self.storage.save_item_meta(remote)
+            items = self.storage.search_items(q, lang=lang, limit=limit)
+            if not items and lang == "en":
+              items = self.storage.search_items(q, lang="ru", limit=limit)
+        except Exception:
+          pass
+
     meta_map = self._ensure_item_meta([int(x["item_id"]) for x in items], sync_limit=10)
     for x in items:
       self._apply_meta(x, meta_map, lang)
     return items
+
+  def get_catalog_status(self) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    cov = self.storage.get_catalog_coverage(region, ruleset_id, house_id)
+    return {
+      **cov,
+      "syncing": bool(getattr(self, "_catalog_syncing", False)),
+    }
+
+  def start_catalog_sync(self, batch_limit: int = 1500) -> dict[str, Any]:
+    if getattr(self, "_catalog_syncing", False):
+      return {"ok": True, "already_running": True, **self.get_catalog_status()}
+    client = self._get_blizz_client()
+    if client is None:
+      return {"ok": False, "error": "Blizzard API credentials not configured"}
+
+    region, ruleset_id, house_id = self._get_target()
+    missing_ids = self.storage.get_uncached_orderbook_item_ids(
+      region, ruleset_id, house_id, limit=batch_limit
+    )
+    if not missing_ids:
+      return {"ok": True, "queued": 0, **self.get_catalog_status()}
+
+    self._catalog_syncing = True
+
+    def _run() -> None:
+      try:
+        chunk_size = 24
+        for idx in range(0, len(missing_ids), chunk_size):
+          chunk = missing_ids[idx : idx + chunk_size]
+          fetched: list[dict[str, Any]] = []
+          with ThreadPoolExecutor(max_workers=8) as pool:
+            for meta in pool.map(client.get_item_metadata, chunk):
+              if meta:
+                fetched.append(meta)
+          if fetched:
+            self.storage.save_item_meta(fetched)
+      finally:
+        self._catalog_syncing = False
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"ok": True, "queued": len(missing_ids), **self.get_catalog_status()}
 
   def get_watchlist_enriched(self, lang: str = "ru", since_iso: str | None = None) -> dict[str, Any]:
     region, ruleset_id, house_id = self._get_target()
@@ -854,6 +913,9 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         items = SERVICE.search_items_enriched(q, lang=lang, limit=15)
         self._send_json({"items": items})
         return
+      if path == "/api/catalog/status":
+        self._send_json(SERVICE.get_catalog_status())
+        return
       if path.startswith("/api/item/"):
         item_id = int(path.split("/api/item/")[1].split("/")[0])
         bp_raw = qs.get("buy_price", [""])[0]
@@ -961,6 +1023,9 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         return
       if path == "/api/portfolio/install-addon":
         self._send_json(SERVICE.install_addon(wow_dir=data.get("wow_dir")))
+        return
+      if path == "/api/catalog/sync":
+        self._send_json(SERVICE.start_catalog_sync())
         return
       self._send_json({"error": "Not found"}, status=404)
     except Exception as exc:
