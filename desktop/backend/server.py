@@ -873,7 +873,7 @@ class FlipperService:
         }
       except Exception as exc:
         return {"ok": False, "error": str(exc)}
-    cmd = f"cd '{ROOT_DIR}' && python3 cli.py watch --analyze --minute {int(minute)}"
+    cmd = f"cd '{ROOT_DIR}' && python3 -u cli.py watch --analyze --minute {int(minute)}"
     runner = ROOT_DIR / "data" / "run_watch.command"
     runner.parent.mkdir(parents=True, exist_ok=True)
     runner.write_text(f"#!/usr/bin/env bash\n{cmd}\n", encoding="utf-8")
@@ -1170,7 +1170,7 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         return
       if path == "/api/console/launch-watch":
         minute = int(data.get("minute") or 4)
-        bg = bool(data.get("background", True))
+        bg = bool(data.get("background", False))
         self._send_json(SERVICE.launch_watch_console(minute=minute, background=bg))
         return
       if path == "/api/console/stop-watch":

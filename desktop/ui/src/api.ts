@@ -80,7 +80,7 @@ export const api = {
   },
   searchItems: (q: string, lang: Lang) =>
     req<any>(`/api/search?q=${encodeURIComponent(q)}&lang=${lang}`),
-  launchWatchConsole: (minute = 4, background = true) =>
+  launchWatchConsole: (minute = 4, background = false) =>
     req<any>("/api/console/launch-watch", {
       method: "POST",
       body: JSON.stringify({ minute, background }),

@@ -66,7 +66,7 @@ export default function App() {
   const [favSearchResults, setFavSearchResults] = useState<any[]>([]);
 
   const [inspectItemId, setInspectItemId] = useState<number | null>(null);
-  const [consoleOpen, setConsoleOpen] = useState<boolean>(false);
+  const [consoleOpen, setConsoleOpen] = useState<boolean>(true);
   const [toast, setToast] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [togglingWatch, setTogglingWatch] = useState(false);
