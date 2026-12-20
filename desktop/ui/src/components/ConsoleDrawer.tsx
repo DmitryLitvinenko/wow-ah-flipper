@@ -14,6 +14,8 @@ import { dict, Lang } from "../i18n";
 
 interface Props {
   lang: Lang;
+  open: boolean;
+  onToggleOpen: () => void;
   watchRunning: boolean;
   togglingWatch: boolean;
   onToggleWatch: () => void;
@@ -38,13 +40,14 @@ function lineColor(line: string): string {
 
 export const ConsoleDrawer: React.FC<Props> = ({
   lang,
+  open,
+  onToggleOpen,
   watchRunning,
   togglingWatch,
   onToggleWatch,
   onOpenExternalTerminal,
 }) => {
   const tr = dict[lang];
-  const [open, setOpen] = useState<boolean>(false);
   const [tall, setTall] = useState<boolean>(false);
   const [lines, setLines] = useState<string[]>([]);
   const [connected, setConnected] = useState<boolean>(false);
@@ -102,11 +105,11 @@ export const ConsoleDrawer: React.FC<Props> = ({
   const lastLine = lines.length > 0 ? lines[lines.length - 1] : "";
 
   return (
-    <div className="shrink-0 border-t border-[#1f2536] bg-[#0a0d14]">
+    <div className="shrink-0 border-t-2 border-indigo-500/40 bg-[#111522] shadow-[0_-6px_24px_rgba(0,0,0,0.45)]">
       {/* Slim Header / Toggle Bar */}
       <div
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center justify-between gap-3 px-4 py-1.5 cursor-pointer hover:bg-[#111520] transition select-none"
+        onClick={onToggleOpen}
+        className="flex items-center justify-between gap-3 px-4 py-2 cursor-pointer hover:bg-[#171d2e] transition select-none"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <Terminal className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -175,7 +178,7 @@ export const ConsoleDrawer: React.FC<Props> = ({
           )}
 
           <button
-            onClick={() => setOpen((v) => !v)}
+            onClick={onToggleOpen}
             className="rounded-md p-1 text-slate-400 hover:text-white transition"
           >
             {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}

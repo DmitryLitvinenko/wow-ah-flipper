@@ -12,6 +12,7 @@ import {
   Search,
   Sparkles,
   Star,
+  Terminal,
   Wallet,
   Zap,
 } from "lucide-react";
@@ -65,6 +66,7 @@ export default function App() {
   const [favSearchResults, setFavSearchResults] = useState<any[]>([]);
 
   const [inspectItemId, setInspectItemId] = useState<number | null>(null);
+  const [consoleOpen, setConsoleOpen] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [togglingWatch, setTogglingWatch] = useState(false);
@@ -479,6 +481,18 @@ export default function App() {
             </button>
 
             <button
+              onClick={() => setConsoleOpen((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                consoleOpen
+                  ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200"
+                  : "border-[#262d40] bg-[#151a27] text-slate-300 hover:text-white"
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              {lang === "ru" ? "Логи" : "Logs"}
+            </button>
+
+            <button
               onClick={handleCollectNow}
               disabled={collecting}
               className="flex items-center gap-1.5 rounded-xl border border-[#262d40] bg-[#151a27] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1c2335] disabled:opacity-50"
@@ -797,6 +811,8 @@ export default function App() {
 
         <ConsoleDrawer
           lang={lang}
+          open={consoleOpen}
+          onToggleOpen={() => setConsoleOpen((v) => !v)}
           watchRunning={Boolean(status?.watch_running)}
           togglingWatch={togglingWatch}
           onToggleWatch={handleToggleConsole}
