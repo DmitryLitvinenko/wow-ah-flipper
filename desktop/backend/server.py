@@ -77,6 +77,30 @@ def compute_next_snapshot_eta(
   return candidate, remaining
 
 
+def read_appended_log_lines(log_path: Path, offset: int) -> tuple[list[str], int]:
+  """Read newly appended complete lines from a log file, handling missing files and truncation."""
+  if not log_path.exists():
+    return [], 0
+  try:
+    size = log_path.stat().st_size
+    start = 0 if offset > size else offset
+    if size <= start:
+      return [], start
+    with log_path.open("rb") as fh:
+      fh.seek(start)
+      chunk = fh.read()
+    last_nl = chunk.rfind(b"\n")
+    if last_nl == -1:
+      return [], start
+    complete = chunk[: last_nl + 1]
+    new_offset = start + len(complete)
+    text = complete.decode("utf-8", errors="replace")
+    lines = [ln.rstrip("\r") for ln in text.splitlines() if ln.strip()]
+    return lines, new_offset
+  except OSError:
+    return [], offset
+
+
 class FlipperService:
   """Thread-safe service layer with snapshot-keyed caching over MarketStorage."""
 
@@ -802,10 +826,53 @@ class FlipperService:
       self.storage.set_setting("wow_dir", wow_dir.strip())
     return install_wow_addon(target)
 
-  def launch_watch_console(self, minute: int = 4) -> dict[str, Any]:
-    """Open macOS Terminal.app running the foreground cli.py watch loop (no AppleScript perms needed)."""
+  def get_logs(self, tail: int = 150) -> dict[str, Any]:
+    lines: list[str] = []
+    if WATCH_LOG_PATH.exists():
+      try:
+        raw = WATCH_LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = [ln for ln in raw if ln.strip()][-max(1, int(tail)) :]
+      except OSError:
+        lines = []
+    return {
+      "lines": lines,
+      "log_path": str(WATCH_LOG_PATH),
+    }
+
+  def clear_logs(self) -> dict[str, Any]:
+    try:
+      WATCH_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+      WATCH_LOG_PATH.write_text("", encoding="utf-8")
+      return {"ok": True}
+    except OSError as exc:
+      return {"ok": False, "error": str(exc)}
+
+  def launch_watch_console(self, minute: int = 4, background: bool = False) -> dict[str, Any]:
+    """Launch cli.py watch either as a detached background daemon (live in-app logs) or in macOS Terminal."""
     if self.get_status().get("watch_running"):
       return {"ok": True, "already_running": True, "message": "cli.py watch is already running"}
+    if background:
+      WATCH_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+      self._append_watch_log(f"[Desktop] Watch console STARTED (background, minute :{int(minute):02d})")
+      cmd_list = [sys.executable, "-u", "cli.py", "watch", "--analyze", "--minute", str(int(minute))]
+      try:
+        with WATCH_LOG_PATH.open("a", encoding="utf-8") as log_fh:
+          proc = subprocess.Popen(
+            cmd_list,
+            cwd=str(ROOT_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+          )
+        return {
+          "ok": True,
+          "pid": int(proc.pid),
+          "background": True,
+          "message": "Started detached cli.py watch (live logs streaming in-app)",
+        }
+      except Exception as exc:
+        return {"ok": False, "error": str(exc)}
     cmd = f"cd '{ROOT_DIR}' && python3 cli.py watch --analyze --minute {int(minute)}"
     runner = ROOT_DIR / "data" / "run_watch.command"
     runner.parent.mkdir(parents=True, exist_ok=True)
@@ -1044,6 +1111,12 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/events":
         self._handle_sse()
         return
+      if path == "/api/logs":
+        self._send_json(SERVICE.get_logs(tail=q_int("tail", 150)))
+        return
+      if path == "/api/logs/stream":
+        self._handle_logs_sse()
+        return
 
       # Serve built static frontend if present
       self._serve_static(path)
@@ -1097,10 +1170,14 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         return
       if path == "/api/console/launch-watch":
         minute = int(data.get("minute") or 4)
-        self._send_json(SERVICE.launch_watch_console(minute=minute))
+        bg = bool(data.get("background", True))
+        self._send_json(SERVICE.launch_watch_console(minute=minute, background=bg))
         return
       if path == "/api/console/stop-watch":
         self._send_json(SERVICE.stop_watch_console())
+        return
+      if path == "/api/logs/clear":
+        self._send_json(SERVICE.clear_logs())
         return
       if path == "/api/app/shutdown":
         self._send_json({"ok": True, "message": "Desktop app shutting down (console watch untouched)."})
@@ -1184,6 +1261,36 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
           self.wfile.write(b": heartbeat\n\n")
           self.wfile.flush()
         time.sleep(3)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+      return
+
+  def _handle_logs_sse(self) -> None:
+    self.send_response(200)
+    self._send_cors_headers()
+    self.send_header("Content-Type", "text/event-stream")
+    self.send_header("Cache-Control", "no-cache")
+    self.send_header("Connection", "keep-alive")
+    self.end_headers()
+    try:
+      initial = SERVICE.get_logs(tail=150)["lines"]
+      offset = WATCH_LOG_PATH.stat().st_size if WATCH_LOG_PATH.exists() else 0
+      self.wfile.write(
+        f"event: init\ndata: {json.dumps({'lines': initial}, ensure_ascii=False)}\n\n".encode("utf-8")
+      )
+      self.wfile.flush()
+      ticks = 0
+      while True:
+        time.sleep(0.5)
+        ticks += 1
+        new_lines, offset = read_appended_log_lines(WATCH_LOG_PATH, offset)
+        if new_lines:
+          self.wfile.write(
+            f"event: lines\ndata: {json.dumps({'lines': new_lines}, ensure_ascii=False)}\n\n".encode("utf-8")
+          )
+          self.wfile.flush()
+        elif ticks % 30 == 0:
+          self.wfile.write(b": keepalive\n\n")
+          self.wfile.flush()
     except (BrokenPipeError, ConnectionResetError, OSError):
       return
 

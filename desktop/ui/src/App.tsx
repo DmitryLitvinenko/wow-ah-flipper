@@ -24,6 +24,7 @@ import { MarketTable } from "./components/MarketTable";
 import { PatternsView } from "./components/PatternsView";
 import { PortfolioView } from "./components/PortfolioView";
 import { SearchChartsView } from "./components/SearchChartsView";
+import { ConsoleDrawer } from "./components/ConsoleDrawer";
 
 type Tab = "scanner" | "swings" | "anomalies" | "patterns" | "favorites" | "portfolio" | "search";
 
@@ -793,6 +794,22 @@ export default function App() {
             />
           )}
         </main>
+
+        <ConsoleDrawer
+          lang={lang}
+          watchRunning={Boolean(status?.watch_running)}
+          togglingWatch={togglingWatch}
+          onToggleWatch={handleToggleConsole}
+          onOpenExternalTerminal={async () => {
+            try {
+              const res = await api.launchWatchConsole(4, false);
+              notify(res.message || t.toastConsoleStarted);
+              refreshAll();
+            } catch (err: any) {
+              notify(err?.message || "Failed to open Terminal");
+            }
+          }}
+        />
       </div>
 
       <ItemInspector
