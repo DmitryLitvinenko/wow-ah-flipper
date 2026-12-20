@@ -7,6 +7,7 @@ import {
   Power,
   PowerOff,
   RefreshCw,
+  Repeat,
   RotateCw,
   Search,
   Sparkles,
@@ -20,10 +21,11 @@ import { dict, Lang } from "./i18n";
 import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
 import { MarketTable } from "./components/MarketTable";
+import { PatternsView } from "./components/PatternsView";
 import { PortfolioView } from "./components/PortfolioView";
 import { SearchChartsView } from "./components/SearchChartsView";
 
-type Tab = "scanner" | "swings" | "anomalies" | "favorites" | "portfolio" | "search";
+type Tab = "scanner" | "swings" | "anomalies" | "patterns" | "favorites" | "portfolio" | "search";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -46,6 +48,7 @@ export default function App() {
   const [scanner, setScanner] = useState<any>(null);
   const [swings, setSwings] = useState<any>(null);
   const [anomalies, setAnomalies] = useState<any>(null);
+  const [patterns, setPatterns] = useState<any>(null);
   const [favorites, setFavorites] = useState<any>(null);
   const [portfolio, setPortfolio] = useState<any>(null);
   const [anomFilter, setAnomFilter] = useState<string>("");
@@ -113,6 +116,7 @@ export default function App() {
     api.getScanner(budget, minRoi, lang, sinceDate).then((sc) => seq === reqSeqRef.current && setScanner(sc)).catch(handleErr);
     api.getSwings(swingMinVol, swingOnlyDips ? 20 : -100, lang, sinceDate).then((sw) => seq === reqSeqRef.current && setSwings(sw)).catch(() => {});
     api.getAnomalies(budget, lang, sinceDate).then((an) => seq === reqSeqRef.current && setAnomalies(an)).catch(() => {});
+    api.getPatterns(lang, 150, sinceDate).then((pt) => seq === reqSeqRef.current && setPatterns(pt)).catch(() => {});
   }, [budget, minRoi, swingMinVol, swingOnlyDips, lang, sinceDate, appState]);
 
   const refreshRef = useRef(refreshAll);
@@ -323,6 +327,7 @@ export default function App() {
             { id: "scanner", label: t.navScanner, icon: Sparkles, count: filteredOpps.length },
             { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
             { id: "anomalies", label: t.navAnomalies, icon: Zap, count: anomalies?.count },
+            { id: "patterns", label: t.navPatterns, icon: Repeat, count: patterns?.count },
             { id: "favorites", label: t.navFavorites, icon: Star, count: favorites?.count },
             {
               id: "portfolio",
@@ -641,6 +646,17 @@ export default function App() {
                 onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
               />
             </div>
+          )}
+
+          {tab === "patterns" && (
+            <PatternsView
+              data={patterns}
+              lang={lang}
+              favoriteIds={favoriteIds}
+              onSelectItem={setInspectItemId}
+              onToggleFavorite={handleToggleFavorite}
+              onCopyName={(name) => notify(`${t.toastCopiedItem} ${name}`)}
+            />
           )}
 
           {/* TAB 4: FAVORITES WITH SEARCH */}

@@ -84,7 +84,7 @@ export const ItemInspector: React.FC<Props> = ({
   const myPos = data?.my_position;
 
   const chartData = (data?.series || []).map((r: any) => ({
-    ts: formatLocalShortDateTime(r.fetched_at),
+    ts: formatLocalShortDateTime(r.fetched_at, lang),
     epochSec: Math.floor(new Date(r.fetched_at).getTime() / 1000),
     min: r.min_unit,
     p10: r.p10_unit,

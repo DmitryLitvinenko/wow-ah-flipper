@@ -1,6 +1,6 @@
 [package]
 name = "wow-ah-flipper-desktop"
-version = "3.3.0"
+version = "3.4.0"
 description = "WoW Forever AH Flipper Desktop v2.0"
 edition = "2021"
 

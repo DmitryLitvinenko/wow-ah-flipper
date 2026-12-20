@@ -119,4 +119,10 @@ export const api = {
     }),
   catalogStatus: () => req<any>("/api/catalog/status"),
   syncCatalog: () => req<any>("/api/catalog/sync", { method: "POST", body: "{}" }),
+  getPatterns: (lang: Lang, minVol = 150, since = "") =>
+    req<any>(
+      `/api/patterns?lang=${lang}&min_vol=${minVol}${
+        since ? `&since=${encodeURIComponent(since)}` : ""
+      }`
+    ),
 };

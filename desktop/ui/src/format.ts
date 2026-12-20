@@ -33,15 +33,22 @@ export function formatLocalTime(iso: string | null | undefined): string {
   }
 }
 
-export function formatLocalShortDateTime(iso: string | null | undefined): string {
+const WD_RU = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const WD_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export function formatLocalShortDateTime(
+  iso: string | null | undefined,
+  lang: Lang = "ru"
+): string {
   if (!iso) return "—";
   try {
     const d = new Date(iso);
+    const wd = (lang === "ru" ? WD_RU : WD_EN)[d.getDay()] || "";
     const dd = String(d.getDate()).padStart(2, "0");
     const mm = String(d.getMonth() + 1).padStart(2, "0");
     const hh = String(d.getHours()).padStart(2, "0");
     const mi = String(d.getMinutes()).padStart(2, "0");
-    return `${dd}.${mm} ${hh}:${mi}`;
+    return `${wd} ${dd}.${mm} ${hh}:${mi}`;
   } catch {
     return iso;
   }
