@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any
 
 from ah_flipper.storage import MarketStorage
@@ -588,6 +589,267 @@ def scan_anomalies(
   for r in results:
     t = r["anomaly_type"]
     if per_type.get(t, 0) < 25:
+      per_type[t] = per_type.get(t, 0) + 1
+      balanced.append(r)
+  return balanced[:limit]
+
+
+WEEKDAY_SHORT_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+WEEKDAY_SHORT_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def scan_patterns(
+  storage: MarketStorage,
+  region: str,
+  ruleset_id: int,
+  house_id: int,
+  lang: str = "ru",
+  blacklisted_ids: set[int] | None = None,
+  min_daily_vol: int = 150,
+  since_iso: str | None = None,
+  utc_offset_hours: int = 2,
+  limit: int = 90,
+) -> list[dict[str, Any]]:
+  """Detect repeatable market timing patterns: INTRADAY, RESET_CYCLE, WEEKDAY_PEAK."""
+  from ah_flipper.orderbook import infer_house_fee
+
+  blacklisted = blacklisted_ids or set()
+  fee_rate = infer_house_fee(house_id)
+  snaps, by_key, _, _ = storage.load_history(
+    region, ruleset_id, house_id, since_iso=since_iso
+  )
+  if not snaps:
+    return []
+
+  snap_meta_latest = storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+  latest_sid = int(snap_meta_latest["latest_id"])
+  with storage._connect() as conn:
+    snap_ts = {
+      int(r["id"]): str(r["fetched_at"])
+      for r in conn.execute(
+        "SELECT id, fetched_at FROM snapshots WHERE region=? AND ruleset_id=? AND house_id=?",
+        (region, ruleset_id, house_id),
+      ).fetchall()
+    }
+
+  cand_ids = [
+    iid
+    for (iid, is_c), rows in by_key.items()
+    if is_c == 1
+    and iid not in blacklisted
+    and len(rows) >= 36
+    and int(rows[-1]["snapshot_id"]) == latest_sid
+  ]
+  if not cand_ids:
+    return []
+
+  locales = storage.get_item_locales(cand_ids, lang=lang)
+  meta_map = storage.get_item_meta(cand_ids)
+  wd_labels = WEEKDAY_SHORT_RU if lang == "ru" else WEEKDAY_SHORT_EN
+
+  results: list[dict[str, Any]] = []
+  now_local = datetime.now(timezone.utc) + timedelta(hours=utc_offset_hours)
+
+  for iid in cand_ids:
+    raw_rows = by_key[(iid, 1)]
+    series = [
+      {**r, "fetched_at": snap_ts.get(int(r["snapshot_id"]), "")}
+      for r in raw_rows
+      if snap_ts.get(int(r["snapshot_id"]))
+    ]
+    if len(series) < 36:
+      continue
+
+    stats = compute_troll_filtered_stats(series)
+    if stats["est_daily_vol"] < min_daily_vol or stats["current_min"] < 50:
+      continue
+
+    loc = locales.get(iid) or {}
+    meta = meta_map.get(iid) or {}
+    meta_name = (meta.get("name_ru") if lang == "ru" else meta.get("name_en")) or ""
+    name = str(meta_name or loc.get("name") or f"Item #{iid}")
+    vp = meta.get("sell_price")
+    if vp is None:
+      vp = loc.get("vendor_price")
+    is_1c = vp is not None and int(vp) <= 0
+    category = str(
+      (meta.get("item_class_ru") if lang == "ru" else meta.get("item_class_en")) or ""
+    )
+    cur_min = stats["current_min"]
+
+    parsed_pts: list[tuple[datetime, int, int]] = []
+    for r in series:
+      try:
+        dt_l = datetime.fromisoformat(r["fetched_at"].replace("Z", "+00:00")) + timedelta(
+          hours=utc_offset_hours
+        )
+        parsed_pts.append((dt_l, int(r["min_unit"]), int(r["p10_unit"])))
+      except Exception:
+        continue
+    if len(parsed_pts) < 36:
+      continue
+
+    base_item = {
+      "item_id": iid,
+      "name": name,
+      "icon_url": str(meta.get("icon_url") or ""),
+      "quality": str(meta.get("quality") or "COMMON"),
+      "category": category,
+      "vendor_price": vp,
+      "is_1c_deposit": is_1c,
+      "current_min": cur_min,
+      "est_daily_vol": stats["est_daily_vol"],
+      "min_p05": stats["min_p05"],
+      "median_hist": stats["median_hist"],
+      "max_p95": stats["max_p95"],
+    }
+
+    # --- 1. INTRADAY PATTERN (Morning/Night 00-11 vs Evening 16-23 within same day) ---
+    by_day: dict[str, dict[str, list[int]]] = {}
+    for dt_l, m_u, _ in parsed_pts:
+      dk = dt_l.strftime("%Y-%m-%d")
+      bucket = by_day.setdefault(dk, {"am": [], "pm": []})
+      if 0 <= dt_l.hour <= 11:
+        bucket["am"].append(m_u)
+      elif 16 <= dt_l.hour <= 23:
+        bucket["pm"].append(m_u)
+
+    day_rois: list[float] = []
+    am_meds: list[int] = []
+    pm_meds: list[int] = []
+    wins = 0
+    for dk, b in by_day.items():
+      if b["am"] and b["pm"]:
+        am_p = int(median(b["am"]))
+        pm_p = int(median(b["pm"]))
+        if am_p > 0:
+          roi = ((pm_p * (1.0 - fee_rate) - am_p) / am_p) * 100.0
+          day_rois.append(roi)
+          am_meds.append(am_p)
+          pm_meds.append(pm_p)
+          if roi >= 12.0:
+            wins += 1
+
+    if len(day_rois) >= 4:
+      win_rate = round((wins / len(day_rois)) * 100.0, 1)
+      med_roi = round(float(median(day_rois)), 1)
+      if win_rate >= 60.0 and med_roi >= 15.0:
+        am_typ = int(median(am_meds))
+        pm_typ = int(median(pm_meds))
+        buy_now = (0 <= now_local.hour <= 13) and (cur_min <= int(am_typ * 1.15))
+        results.append(
+          {
+            **base_item,
+            "pattern_type": "INTRADAY",
+            "buy_window": "00:00–11:00",
+            "sell_window": "16:00–23:00",
+            "typical_buy": am_typ,
+            "typical_sell": pm_typ,
+            "win_rate_pct": win_rate,
+            "wins": wins,
+            "samples": len(day_rois),
+            "avg_roi_pct": med_roi,
+            "cycle_days": 1.0,
+            "days_since_last": 0.0,
+            "buy_now": buy_now,
+            "score": round(win_rate * 1.5 + min(150.0, med_roi) + (40.0 if buy_now else 0.0), 1),
+          }
+        )
+
+    # --- 2. RESET_CYCLE PATTERN (Repeated sharp >=1.85x resets separated by >=18h) ---
+    peaks: list[tuple[datetime, int, int]] = []  # (dt, peak_price, prior_floor)
+    for idx in range(12, len(parsed_pts)):
+      dt_l, m_u, p10_u = parsed_pts[idx]
+      prior_window = [p[1] for p in parsed_pts[max(0, idx - 12) : idx]]
+      prior_floor = int(median(prior_window))
+      if prior_floor <= 0:
+        continue
+      if m_u >= int(prior_floor * 1.85) and p10_u >= int(prior_floor * 1.50):
+        if not peaks or (dt_l - peaks[-1][0]).total_seconds() >= 18 * 3600:
+          peaks.append((dt_l, m_u, prior_floor))
+        elif m_u > peaks[-1][1] and (dt_l - peaks[-1][0]).total_seconds() < 6 * 3600:
+          peaks[-1] = (dt_l, m_u, peaks[-1][2])
+
+    if len(peaks) >= 2:
+      gaps = [
+        (peaks[i][0] - peaks[i - 1][0]).total_seconds() / 86400.0
+        for i in range(1, len(peaks))
+      ]
+      avg_cycle = round(sum(gaps) / len(gaps), 1)
+      last_dt = parsed_pts[-1][0]
+      days_since = round(max(0.0, (last_dt - peaks[-1][0]).total_seconds() / 86400.0), 1)
+      floor_typ = int(median([p[2] for p in peaks]))
+      peak_typ = int(median([p[1] for p in peaks]))
+      if floor_typ > 0 and avg_cycle >= 0.8:
+        reset_roi = round(((peak_typ * (1.0 - fee_rate) - floor_typ) / floor_typ) * 100.0, 1)
+        buy_now = (cur_min <= int(floor_typ * 1.25)) and (days_since >= avg_cycle * 0.55)
+        results.append(
+          {
+            **base_item,
+            "pattern_type": "RESET_CYCLE",
+            "buy_window": f"≤ {floor_typ}c",
+            "sell_window": f"~{avg_cycle}d",
+            "typical_buy": floor_typ,
+            "typical_sell": peak_typ,
+            "win_rate_pct": min(99.0, round(60.0 + len(peaks) * 12.0, 1)),
+            "wins": len(peaks),
+            "samples": len(peaks),
+            "avg_roi_pct": reset_roi,
+            "cycle_days": avg_cycle,
+            "days_since_last": days_since,
+            "buy_now": buy_now,
+            "score": round(len(peaks) * 35.0 + min(200.0, reset_roi) + (60.0 if buy_now else 0.0), 1),
+          }
+        )
+
+    # --- 3. WEEKDAY_PEAK PATTERN (Specific day of week consistently pricier) ---
+    by_wd_day: dict[int, dict[str, list[int]]] = {w: {} for w in range(7)}
+    for dt_l, m_u, _ in parsed_pts:
+      wd = dt_l.weekday()
+      dk = dt_l.strftime("%Y-%m-%d")
+      by_wd_day[wd].setdefault(dk, []).append(m_u)
+
+    wd_medians: dict[int, tuple[int, int]] = {}  # wd -> (median_price, distinct_days)
+    for wd, day_map in by_wd_day.items():
+      if day_map:
+        day_meds = [int(median(vals)) for vals in day_map.values()]
+        wd_medians[wd] = (int(median(day_meds)), len(day_meds))
+
+    if len(wd_medians) >= 5:
+      best_wd = max(wd_medians, key=lambda w: wd_medians[w][0])
+      worst_wd = min(wd_medians, key=lambda w: wd_medians[w][0])
+      best_p, best_n = wd_medians[best_wd]
+      other_ps = [v[0] for w, v in wd_medians.items() if w != best_wd]
+      other_med = int(median(other_ps)) if other_ps else 0
+      if other_med > 0:
+        wd_roi = round(((best_p * (1.0 - fee_rate) - other_med) / other_med) * 100.0, 1)
+        if wd_roi >= 28.0:
+          buy_now = (now_local.weekday() != best_wd) and (cur_min <= int(other_med * 1.10))
+          results.append(
+            {
+              **base_item,
+              "pattern_type": "WEEKDAY_PEAK",
+              "buy_window": wd_labels[worst_wd],
+              "sell_window": wd_labels[best_wd],
+              "typical_buy": wd_medians[worst_wd][0],
+              "typical_sell": best_p,
+              "win_rate_pct": round(min(90.0, 50.0 + best_n * 15.0), 1),
+              "wins": best_n,
+              "samples": best_n,
+              "avg_roi_pct": wd_roi,
+              "cycle_days": 7.0,
+              "days_since_last": 0.0,
+              "buy_now": buy_now,
+              "score": round(wd_roi + best_n * 20.0 + (35.0 if buy_now else 0.0), 1),
+            }
+          )
+
+  results.sort(key=lambda r: (not r["buy_now"], -r["score"]))
+  balanced: list[dict[str, Any]] = []
+  per_type: dict[str, int] = {}
+  for r in results:
+    t = r["pattern_type"]
+    if per_type.get(t, 0) < 30:
       per_type[t] = per_type.get(t, 0) + 1
       balanced.append(r)
   return balanced[:limit]

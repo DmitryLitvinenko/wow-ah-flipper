@@ -33,6 +33,7 @@ from ah_flipper.analytics import (
   compute_troll_filtered_stats,
   scan_1c_deposit_swings,
   scan_anomalies,
+  scan_patterns,
 )
 from ah_flipper.blizzard_api import BlizzardForeverClient
 from ah_flipper.config import load_blizzard_settings
@@ -86,6 +87,7 @@ class FlipperService:
     self._history_cache: dict[tuple[int, str], Any] = {}
     self._swings_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     self._anomalies_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+    self._patterns_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
     self._blizz_client: BlizzardForeverClient | None = None
     self._meta_inflight: set[int] = set()
     self._meta_lock = threading.Lock()
@@ -452,6 +454,59 @@ class FlipperService:
       atype = r.get("anomaly_type", "")
       if atype in counts:
         counts[atype] += 1
+    result = {
+      "snapshot_id": snap_id,
+      "count": len(rows),
+      "counts": counts,
+      "items": rows,
+    }
+    with self._cache_lock:
+      if len(cache) > 8:
+        cache.clear()
+      cache[cache_key] = result
+    return result
+
+  def get_patterns(
+    self,
+    lang: str = "ru",
+    min_daily_vol: int = 150,
+    since_iso: str | None = None,
+  ) -> dict[str, Any]:
+    region, ruleset_id, house_id = self._get_target()
+    meta = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+    snap_id = int(meta["latest_id"])
+    muted_ids = self.storage.get_active_blacklisted_ids()
+    cache = getattr(self, "_patterns_cache", None)
+    if cache is None:
+      cache = {}
+      self._patterns_cache = cache
+    cache_key = (snap_id, int(min_daily_vol), lang, since_iso or "", tuple(sorted(muted_ids)))
+    with self._cache_lock:
+      cached = cache.get(cache_key)
+    if cached is not None:
+      return cached
+
+    rows = scan_patterns(
+      storage=self.storage,
+      region=region,
+      ruleset_id=ruleset_id,
+      house_id=house_id,
+      lang=lang,
+      blacklisted_ids=muted_ids,
+      min_daily_vol=min_daily_vol,
+      since_iso=since_iso,
+      limit=90,
+    )
+    meta_map = self._ensure_item_meta([int(r["item_id"]) for r in rows], sync_limit=0)
+    for r in rows:
+      self._apply_meta(r, meta_map, lang)
+    counts = {"INTRADAY": 0, "RESET_CYCLE": 0, "WEEKDAY_PEAK": 0, "BUY_NOW": 0}
+    for r in rows:
+      pt = r.get("pattern_type", "")
+      if pt in counts:
+        counts[pt] += 1
+      if r.get("buy_now"):
+        counts["BUY_NOW"] += 1
     result = {
       "snapshot_id": snap_id,
       "count": len(rows),
@@ -937,6 +992,16 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
           SERVICE.get_anomalies(
             budget_gold=q_float("budget", 83.0),
             lang=q_str("lang", "ru"),
+            since_iso=since,
+          )
+        )
+        return
+      if path == "/api/patterns":
+        since = q_str("since", "") or None
+        self._send_json(
+          SERVICE.get_patterns(
+            lang=q_str("lang", "ru"),
+            min_daily_vol=q_int("min_vol", 150),
             since_iso=since,
           )
         )
