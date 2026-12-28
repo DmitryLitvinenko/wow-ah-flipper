@@ -39,6 +39,14 @@ from ah_flipper.analytics import (
   scan_patterns,
 )
 from ah_flipper.notifier import evaluate_notifications, send_macos_notification
+from ah_flipper.telegram_bot import (
+  TelegramBotWorker,
+  _tg_request,
+  extract_chat_id_from_updates,
+  load_telegram_config,
+  save_telegram_chat_id,
+  send_telegram_message,
+)
 from ah_flipper.blizzard_api import BlizzardForeverClient
 from ah_flipper.config import load_blizzard_settings
 from ah_flipper.localization import ItemLocalizer
@@ -879,6 +887,32 @@ class FlipperService:
     self.storage.set_setting("notifications_enabled", "1" if enabled else "0")
     return {"ok": True, "notifications_enabled": bool(enabled)}
 
+  def test_telegram(self) -> dict[str, Any]:
+    cfg = load_telegram_config(ROOT_DIR)
+    token = cfg["token"]
+    chat_id = cfg["chat_id"]
+    if not token:
+      return {"ok": False, "error": "TELEGRAM_BOT_TOKEN not set in .env"}
+    if not chat_id:
+      try:
+        updates = _tg_request(token, "getUpdates", {"timeout": 1}, timeout=8)
+        chat_id = extract_chat_id_from_updates(updates)
+        if chat_id:
+          save_telegram_chat_id(ROOT_DIR, chat_id)
+      except Exception as exc:
+        return {"ok": False, "error": f"Telegram API error: {exc}"}
+    if not chat_id:
+      return {
+        "ok": False,
+        "error": "Нажми /start в своём Telegram-боте и попробуй снова",
+      }
+    ok = send_telegram_message(
+      token,
+      chat_id,
+      "<b>AH Flipper v5.0 подключён!</b>\nНапиши /superbuy, /buy, /lots или /status.",
+    )
+    return {"ok": ok, "chat_id": chat_id, "error": "" if ok else "Failed to send message"}
+
   def get_actions(self, lang: str = "ru", since_iso: str | None = None) -> dict[str, Any]:
     """Unified 'What to do now' decision payload: cash-sized buys, lot actions, mail, win-rates."""
     region, ruleset_id, house_id = self._get_target()
@@ -1038,12 +1072,22 @@ class FlipperService:
       try:
         favs = (self.get_watchlist_enriched(lang=lang, since_iso=since_iso).get("items") or [])
         alerts = evaluate_notifications(portfolio, favs, self._notify_last_sent, now_ts=now_ts)
+        tg_cfg = load_telegram_config(ROOT_DIR)
         for al in alerts[:3]:
-          if send_macos_notification(al["title"], al["message"]):
+          sent_mac = send_macos_notification(al["title"], al["message"])
+          sent_tg = False
+          if tg_cfg["token"] and tg_cfg["chat_id"]:
+            sent_tg = send_telegram_message(
+              tg_cfg["token"],
+              tg_cfg["chat_id"],
+              f"<b>{al['title']}</b>\n{al['message']}",
+            )
+          if sent_mac or sent_tg:
             self._notify_last_sent[al["key"]] = now_ts
       except Exception:
         pass
 
+    tg_cfg_now = load_telegram_config(ROOT_DIR)
     result = {
       "snapshot_id": snap_id,
       "fetched_at": fetched_at,
@@ -1051,6 +1095,8 @@ class FlipperService:
       "last_sync_ts": last_sync_ts,
       "addon_stale_hours": addon_stale_hours,
       "notifications_enabled": notif_enabled,
+      "telegram_configured": bool(tg_cfg_now["token"]),
+      "telegram_linked": bool(tg_cfg_now["token"] and tg_cfg_now["chat_id"]),
       "win_rates": win_rates,
       "buy": buy_actions,
       "my_lots": my_lots,
@@ -1418,6 +1464,9 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/app/notifications":
         self._send_json(SERVICE.set_notifications_enabled(bool(data.get("enabled"))))
         return
+      if path == "/api/app/telegram/test":
+        self._send_json(SERVICE.test_telegram())
+        return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())
         return
@@ -1563,6 +1612,23 @@ def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
     target=lambda: SERVICE._load_history_cached() if SERVICE else None,
     daemon=True,
   ).start()
+  def _lookup_item_for_bot(query: str) -> dict[str, Any] | None:
+    if not SERVICE:
+      return None
+    res = SERVICE.search_items(query=query, lang="ru", limit=3)
+    items = res.get("items") or []
+    if not items:
+      return None
+    top_id = int(items[0]["item_id"])
+    return SERVICE.get_item_inspector(item_id=top_id, lang="ru", limit=168)
+
+  tg_worker = TelegramBotWorker(
+    repo_dir=ROOT_DIR,
+    get_actions_fn=lambda: SERVICE.get_actions(lang="ru") if SERVICE else {},
+    lookup_item_fn=_lookup_item_for_bot,
+    log_fn=SERVICE._append_watch_log if SERVICE else None,
+  )
+  tg_worker.start()
   print(f"AH Flipper Desktop API v{__version__} listening on http://{host}:{port}", flush=True)
   try:
     server.serve_forever()

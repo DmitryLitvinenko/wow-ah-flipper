@@ -144,4 +144,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ enabled }),
     }),
+  testTelegram: () =>
+    req<any>("/api/app/telegram/test", {
+      method: "POST",
+      body: "{}",
+    }),
 };

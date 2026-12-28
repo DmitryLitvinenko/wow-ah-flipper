@@ -1,21 +1,41 @@
-# WoW Forever AH Flipper — `v3.5.0`
+# WoW Forever AH Flipper — `v5.0.0`
 
-Desktop trading terminal, companion WoW addon (`AHFlipperSync`), and zero-dependency Python CLI for monitoring and flipping on **World of Warcraft: Forever** Auction Houses via the official **Blizzard Game Data API** (`dynamic-forever-*` & `static-forever-*`).
+Desktop trading terminal, companion WoW addon (`AHFlipperSync`), interactive **Telegram Bot**, and zero-dependency Python CLI for monitoring and flipping on **World of Warcraft: Forever** Auction Houses via the official **Blizzard Game Data API** (`dynamic-forever-*` & `static-forever-*`).
 
 ## What It Can Do
 
 ### Desktop Trading App (`./start_desktop.sh`)
-- **Quant Buy Scanner:** Detects real dips via MAD Modified Z-Score, EWMA targets, mean-reversion checks, wall-absorption limits, and bait-lot filtering (`2c` outlier protection) with instant ROI slider filtering.
-- **1c-Deposit Swings Scanner:** Dedicated tab for zero-vendor-value (`1c` deposit) commodities safe for 24h ladder posting and free LIFO reposting, with `p05 / Median / p95` troll-filtered corridors and range position.
-- **Market Anomalies Tab:** Deterministic detection of 4 rare setups: **Below NPC Vendor**, **Supply Drain** (rapid qty drop), **Air Pocket** (thin wall to jump shelf), and **Pump** (sell-peak spikes).
+- **Action Center ("What to do now" — default screen):** Unified decision dashboard combining your real addon cash (with a strict 22% per-position cap), ranked multi-strategy buy opportunities (hard-filtered against falling knives), concrete per-lot advice (**REPRICE / HOLD / CUT LOSS / TOP** with 1-click price copy), addon staleness warning (`> 2h`), and 7-day strategy Win Rate stats from the built-in **Signal Journal**.
+- **7–14 Day Trend Regime Engine:** Classifies every item from daily medians into `UPTREND`, `RECOVERING`, `RANGE`, `DOWNTREND`, or `CRASH` and automatically blocks buy signals on multi-day falling knives across all scanners.
+- **Unified Signals Tab (`Scanner` | `1c Swings` | `Anomalies` | `Patterns`):**
+  - **Quant Buy Scanner:** MAD Modified Z-Score, EWMA targets, mean-reversion oscillator, and wall-absorption limits.
+  - **1c-Deposit Swings:** Zero-vendor-value (`1c` deposit) commodities safe for 24h ladder posting and free LIFO reposting.
+  - **Market Anomalies:** **Below NPC Vendor**, **Supply Drain**, **Air Pocket**, and **Pump** setups.
+  - **Patterns:** Detects recurring `INTRADAY` (AM→PM with Win Rate), `RESET_CYCLE`, and `WEEKDAY_PEAK` cycles.
+- **Interactive Charts & Demand Flow (`ItemInspector`):**
+  - **Smart Scale Modes:** `No spikes` (default outlier-clipped Y-axis so the real floor is clearly visible), `Log`, and `Full`, plus color legend, info tooltips, weekday axis labels, and backdrop/`Esc` dismiss.
+  - **Position Overlays:** Shows your bought price, active AH lot, breakeven, and buy/sell trade markers directly on the chart.
+  - **Buyout Flow & Bulk-Buyer Detector (est.):** Hourly `Δqty` flow chart distinguishing normal buys, bulk buyouts (`3×+`), whale resets (`+15%` price jump), and new listings (filtering out same-hour price-crash cancellations).
+  - **UTC+2 Buy/Sell Heatmap** and **3-Step Auto-Ladder Calculator**.
 - **Portfolio & Auto-Sync (`AHFlipperSync` WoW Addon):**
   - One-click addon installer directly into `_forever_/Interface/AddOns/AHFlipperSync` (auto-detects WoW `## Interface:` version).
-  - Passively syncs gold, mailbox, bags, bank, active AH lots, purchases, and sales via read-only `SavedVariables/AHFlipperSync.lua`.
-  - Defaults to **On Auction House** with live **UNDERCUT / TOP** badges, bought/sold prices, breakeven (5% AH fee), unrealized P&L/ROI, inline manual cost-basis overrides, and clickable **Trading / Mail / Bags / History / All** sub-tabs.
+  - Passively syncs gold, mailbox, bags, bank, active AH lots, purchases, and sales (including sold-flag capture, item-name resolution, and inferred-sale fallback) via read-only `SavedVariables/AHFlipperSync.lua`.
   - Persistent **Trade History** with deduplication, 24h/7d realized profit summary, and strict FIFO memory caps (`500` buys + `500` sales in Lua, `2,000` trades in SQLite).
-- **Search & Charts Tab:** Dedicated search across all active items (RU/EN, Cyrillic case-insensitive, multi-word, item ID) with live **Blizzard Item Search API** fallback and 1-click full catalog indexing. Clicking any item renders the full inline **Price Curve (`Min / P10 / P25 / Median`) + Supply Bars**, **UTC+2 Buy/Sell Heatmap**, and **3-Step Auto-Ladder Calculator**.
-- **Favorites Watchlist:** Unified sortable table with official Blizzard icons, quality colors, category filter chips, 1-click Copy Name for WoW AH, and popular suggestions dropdown.
-- **Live Collector Controls:** Single green toggle to start/stop the macOS Terminal `cli.py watch` collector, live 1-second **Next Snapshot** countdown timer, date-range slider, RU/EN language switcher, 2 GB SQLite storage indicator, and console-safe Restart/Shutdown.
+- **Search & Charts Tab:** Fast RU/EN search (Cyrillic case-insensitive, multi-word, item ID) with live **Blizzard Item Search API** fallback and 1-click full catalog indexing.
+- **Favorites Watchlist:** Sortable table with Blizzard icons, vendor/deposit hover tooltips, category chips, and 1-click Copy Name.
+- **Live Console Drawer, Notifications & Self-Updater:**
+  - Built-in live log drawer streaming `data/watch.log` via SSE alongside the macOS Terminal collector (`Data Sync: ON/OFF`), 1-second **Next Snapshot** countdown, and clean header controls (`⋯` menu).
+  - Opt-in **macOS + Telegram alerts** (undercuts, favorite buy targets, stale addon sync) with 3-hour debouncing.
+  - **Built-in GitHub Self-Updater:** Checks `origin` automatically (`Up to date` / `Update (+N)`), fast-forward pulls, rebuilds UI when needed, and restarts in-place.
+
+### Interactive Telegram Bot (Optional, Zero-Dependency)
+- Runs locally inside the desktop backend (no external server required, read-only, locked to your own `TELEGRAM_CHAT_ID` after `/start`).
+- Works strictly **on demand** via the Telegram Menu and inline buttons:
+  - `/superbuy` — strict sniper filter (`ROI ≥ 35%`, volume `≥ 400/d`, est. profit `≥ 2g`, excludes items already on your AH)
+  - `/buy` — all safe cash-sized buy opportunities
+  - `/lots` — active AH lots with concrete `REPRICE / HOLD / CUT LOSS / TOP` advice
+  - `/status` — cash, AH value, total net worth, and goal progress
+  - `/p <item name>` *(or send any item name)* — instant price, trend regime, deposit, and best buy/sell windows
 
 ### Zero-Dependency CLI (`cli.py`)
 - **Hourly Order-Book Collector (`cli.py collect` / `cli.py watch`):** Downloads full hourly commodity and auction snapshots into WAL-mode SQLite (`If-Modified-Since` / `304 Not Modified`, automatic OAuth2 token refresh & retries).
@@ -32,8 +52,12 @@ wow_ah_flipper/
     blizzard_api.py          # Blizzard OAuth2 + Forever AH, Item/Media & Item Search API
     storage.py               # SQLite WAL storage (snapshots, orderbook, item_meta, watchlist, portfolio_trades)
     orderbook.py             # Order-book aggregator, quant strategies, Auctionator export
-    analytics.py             # Troll-filtered stats, 1c swings, anomalies, heatmaps, auto-ladder
+    analytics.py             # Trend regime, troll-filtered stats, swings, anomalies, patterns, demand flow
+    actions.py               # Unified Action Center (cash-sized buys & per-lot advice)
     portfolio.py             # Zero-dependency Lua SavedVariables parser, addon installer & Portfolio engine
+    telegram_bot.py          # Zero-dependency Telegram bot (/superbuy, /buy, /lots, /status, /p)
+    notifier.py              # Debounced macOS + Telegram alert evaluator
+    updater.py               # GitHub self-updater (check, ff-only pull, UI rebuild)
     localization.py          # ruRU/enUS resolver + vendor price verification
     formatter.py             # Terminal tables & HTML dashboard generator
   desktop/
@@ -42,7 +66,7 @@ wow_ah_flipper/
     src-tauri/               # Tauri v2 macOS desktop shell
   wow_addon/
     AHFlipperSync/           # Passive WoW Forever addon (gold, bags, bank, mail, AH lots, buys & sales)
-  tests/                     # Automated TDD unit test suite (40+ tests)
+  tests/                     # Automated TDD unit test suite (75+ tests)
 ```
 
 ## Security & ToS Compliance
@@ -59,6 +83,8 @@ cp .env.example .env
 chmod 600 .env
 ```
 Fill in `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`, `BLIZZARD_REGION`, `BLIZZARD_RULESET_ID`, and `BLIZZARD_HOUSE_ID`.
+
+Optional (for Telegram bot): add `TELEGRAM_BOT_TOKEN=<your_botfather_token>` to `.env`, restart the app, and send `/start` to your bot — your `TELEGRAM_CHAT_ID` is linked automatically.
 
 | Ruleset | `BLIZZARD_RULESET_ID` | Alliance `HOUSE_ID` | Horde `HOUSE_ID` | Blackwater (15% fee) |
 |---|---:|---:|---:|---:|
