@@ -1,4 +1,4 @@
--- AHFlipperSync v3.0.0
+-- AHFlipperSync v3.8.0
 -- Passive, zero-UI SavedVariables sync for AH Flipper Desktop (WoW Forever / Classic)
 
 local ADDON_NAME = ...
@@ -36,7 +36,8 @@ end
 
 local function EnsureDB()
   AHFlipperSyncDB = AHFlipperSyncDB or {}
-  AHFlipperSyncDB.version = 2
+  AHFlipperSyncDB.version = 3
+  AHFlipperSyncDB.item_names = AHFlipperSyncDB.item_names or {}
   AHFlipperSyncDB.characters = AHFlipperSyncDB.characters or {}
   local key = GetCharKey()
   local char = AHFlipperSyncDB.characters[key]
@@ -70,13 +71,16 @@ local function CacheItemName(itemID)
     local name = GetItemInfo(itemID)
     if name and name ~= "" then
       itemNameToId[name] = itemID
+      if AHFlipperSyncDB and AHFlipperSyncDB.item_names then
+        AHFlipperSyncDB.item_names[name] = itemID
+      end
     end
   end
 end
 
 local function RecordSale(tradeKey, itemID, qty, unitPrice, itemName)
-  if (not itemID or itemID <= 0) and itemName and itemNameToId[itemName] then
-    itemID = itemNameToId[itemName]
+  if (not itemID or itemID <= 0) and itemName then
+    itemID = itemNameToId[itemName] or (AHFlipperSyncDB and AHFlipperSyncDB.item_names and AHFlipperSyncDB.item_names[itemName]) or 0
   end
   if (not itemID or itemID <= 0) and itemName and GetItemInfoInstant then
     itemID = GetItemInfoInstant(itemName)

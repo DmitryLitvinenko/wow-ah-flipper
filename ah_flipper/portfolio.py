@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import shutil
@@ -325,12 +326,28 @@ def build_portfolio_summary(
     for auc in _as_list(cdata.get("auctions")):
       if not isinstance(auc, dict):
         continue
-      if auc.get("sold"):
-        continue
       iid = int(auc.get("item_id") or 0)
       q = int(auc.get("qty") or 0)
       up = int(auc.get("unit_price") or 0)
       if iid <= 0 or q <= 0 or up <= 0:
+        continue
+      if bool(auc.get("sold")):
+        aid = auc.get("auction_id")
+        ts_val = int(cdata.get("updated_at") or last_sync_ts or int(time.time()))
+        tkey = f"auc:{aid}" if aid else f"auc:{ts_val}:{iid}:{q}:{up}"
+        raw_trades_to_ingest.append(
+          {
+            "character": char_str,
+            "side": "sell",
+            "trade_key": tkey,
+            "ts": ts_val,
+            "item_id": iid,
+            "item_name": "",
+            "qty": q,
+            "unit_price": up,
+            "cost_unit": 0,
+          }
+        )
         continue
       ah_qty[iid] = ah_qty.get(iid, 0) + q
       ah_listed_copper += int(round(q * up * 0.95))
@@ -371,6 +388,8 @@ def build_portfolio_summary(
       up = int(sale.get("unit_price") or 0)
       ts_val = int(sale.get("ts") or last_sync_ts or int(time.time()))
       iname = str(sale.get("item_name") or "")
+      if iid <= 0 and iname:
+        iid = storage.find_item_id_by_name(iname)
       if (iid <= 0 and not iname) or q <= 0 or up <= 0:
         continue
       tkey = str(sale.get("trade_key") or f"sell:{ts_val}:{iid or iname}:{q}:{up}")
@@ -387,6 +406,72 @@ def build_portfolio_summary(
           "cost_unit": 0,
         }
       )
+
+  # Fallback inferred-sale detector: if active AH lots shrank between two syncs,
+  # items did not return to bags/mail/bank, and cash+mail gold increased accordingly.
+  explicit_sell_ids = {
+    int(t["item_id"]) for t in raw_trades_to_ingest if t["side"] == "sell" and int(t["item_id"]) > 0
+  }
+  if last_sync_ts > 0:
+    prev_raw = storage.get_setting("portfolio_prev_sync", "")
+    prev_state: dict[str, Any] | None = None
+    if prev_raw:
+      try:
+        prev_state = json.loads(prev_raw)
+      except Exception:
+        prev_state = None
+    if prev_state and last_sync_ts > int(prev_state.get("ts") or 0):
+      gold_delta = cash_copper - int(prev_state.get("gold") or 0)
+      prev_lots = prev_state.get("lots") or {}
+      prev_held = prev_state.get("held") or {}
+      if gold_delta > 0 and isinstance(prev_lots, dict):
+        remaining_gold = gold_delta
+        primary_char = str(next(iter(characters.keys()), "Unknown")) if isinstance(characters, dict) else "Unknown"
+        for iid_str, lot in prev_lots.items():
+          iid = int(iid_str)
+          if iid in explicit_sell_ids:
+            continue
+          prev_q = int(lot.get("qty") or 0)
+          prev_u = int(lot.get("unit") or 0)
+          curr_q = ah_qty.get(iid, 0)
+          dropped_q = prev_q - curr_q
+          if dropped_q <= 0 or prev_u <= 0:
+            continue
+          curr_non_ah = bags_qty.get(iid, 0) + bank_qty.get(iid, 0) + mail_qty.get(iid, 0)
+          returned_q = max(0, curr_non_ah - int(prev_held.get(iid_str) or 0))
+          net_sold_q = dropped_q - returned_q
+          if net_sold_q <= 0:
+            continue
+          expected_net = int(round(net_sold_q * prev_u * 0.95))
+          if expected_net > 0 and remaining_gold >= int(expected_net * 0.75):
+            remaining_gold -= expected_net
+            raw_trades_to_ingest.append(
+              {
+                "character": primary_char,
+                "side": "sell",
+                "trade_key": f"inferred:{last_sync_ts}:{iid}:{net_sold_q}:{prev_u}",
+                "ts": last_sync_ts,
+                "item_id": iid,
+                "item_name": "",
+                "qty": net_sold_q,
+                "unit_price": prev_u,
+                "cost_unit": 0,
+              }
+            )
+    curr_state = {
+      "ts": last_sync_ts,
+      "gold": cash_copper,
+      "lots": {
+        str(iid): {"qty": int(q), "unit": int(my_ah_min.get(iid, 0))}
+        for iid, q in ah_qty.items()
+        if q > 0 and my_ah_min.get(iid, 0) > 0
+      },
+      "held": {
+        str(iid): int(bags_qty.get(iid, 0) + bank_qty.get(iid, 0) + mail_qty.get(iid, 0))
+        for iid in (set(ah_qty) | set(bags_qty) | set(bank_qty) | set(mail_qty))
+      },
+    }
+    storage.set_setting("portfolio_prev_sync", json.dumps(curr_state, separators=(",", ":")))
 
   manual_costs = storage.get_all_cost_basis()
 

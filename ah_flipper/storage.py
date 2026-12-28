@@ -977,3 +977,17 @@ class MarketStorage:
         ).fetchone()[0]
       )
     return {"total_commodities": total, "indexed_commodities": indexed}
+
+  def find_item_id_by_name(self, name: str) -> int:
+    """Resolve item_id by exact case-insensitive Russian/English item name."""
+    target = (name or "").strip().lower()
+    if not target:
+      return 0
+    with self._connect() as conn:
+      for r in conn.execute("SELECT item_id, name_ru, name_en FROM item_meta"):
+        if str(r["name_ru"] or "").strip().lower() == target or str(r["name_en"] or "").strip().lower() == target:
+          return int(r["item_id"])
+      for r in conn.execute("SELECT item_id, name FROM item_locales"):
+        if str(r["name"] or "").strip().lower() == target:
+          return int(r["item_id"])
+    return 0
