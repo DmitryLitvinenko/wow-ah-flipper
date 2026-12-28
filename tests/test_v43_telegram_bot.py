@@ -84,7 +84,8 @@ class TestTelegramBotV41(unittest.TestCase):
 
     status_msg = handle_bot_command("/status", lambda: sample_actions)
     self.assertIn("40g 00s", status_msg)
-    self.assertIn("55.0%", status_msg)
+    self.assertIn("110g 00s", status_msg)
+    self.assertNotIn("200g", status_msg)
 
     help_msg = handle_bot_command("/start", lambda: sample_actions)
     self.assertIn("/buy", help_msg)

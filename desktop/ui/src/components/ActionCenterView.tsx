@@ -143,18 +143,17 @@ export const ActionCenterView: React.FC<Props> = ({
         </div>
 
         <div className="rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
-          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-slate-400">
-            <span>{lang === "ru" ? "Цель 200g" : "200g Goal"}</span>
-            <span className="font-mono text-indigo-300">{summary.goal_progress_pct || 0}%</span>
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+            {lang === "ru" ? "Общий капитал" : "Total Net Worth"}
           </div>
           <div className="mt-1 font-mono text-xl font-bold text-white">
             {formatCopper(summary.total_net_worth_copper || 0)}
           </div>
-          <div className="mt-2 h-1.5 w-full rounded-full bg-[#1a2030] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-indigo-400"
-              style={{ width: `${Math.min(100, Math.max(2, summary.goal_progress_pct || 0))}%` }}
-            />
+          <div className="mt-1 text-[11px] text-slate-500">
+            {lang === "ru" ? "Сумки / почта:" : "Bags / mail:"}{" "}
+            <span className="font-mono text-slate-300">
+              {formatCopper(summary.inventory_value_copper || 0)}
+            </span>
           </div>
         </div>
 
