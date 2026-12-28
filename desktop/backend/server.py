@@ -1626,6 +1626,11 @@ def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
     repo_dir=ROOT_DIR,
     get_actions_fn=lambda: SERVICE.get_actions(lang="ru") if SERVICE else {},
     lookup_item_fn=_lookup_item_for_bot,
+    set_digest_fn=(
+      lambda enabled: SERVICE.storage.set_setting("telegram_hourly_digest", "1" if enabled else "0")
+      if SERVICE
+      else None
+    ),
     log_fn=SERVICE._append_watch_log if SERVICE else None,
   )
   tg_worker.start()

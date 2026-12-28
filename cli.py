@@ -333,6 +333,16 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
         if saved > 0:
           _log_watch(f"Saved {saved} new snapshot(s) to {DB_PATH.name}.", log_path=log_path)
+          try:
+            from ah_flipper.telegram_bot import send_hourly_digest_if_enabled
+            from desktop.backend.server import FlipperService
+
+            svc = FlipperService()
+            sent = send_hourly_digest_if_enabled(BASE_DIR, svc.storage, lambda: svc.get_actions(lang="ru"))
+            if sent:
+              _log_watch("[Telegram] Hourly snapshot digest sent.", log_path=log_path)
+          except Exception as tg_exc:
+            _log_watch(f"[Telegram] Digest skipped: {tg_exc}", log_path=log_path)
         else:
           _log_watch("No new snapshot (304 Not Modified).", log_path=log_path)
 
