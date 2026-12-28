@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Mail,
+  Send,
   Sparkles,
   Target,
   TrendingDown,
@@ -21,6 +22,7 @@ interface Props {
   lang: Lang;
   onInspect: (itemId: number) => void;
   onToggleNotifications: (enabled: boolean) => void;
+  onTestTelegram: () => void;
   onGoPortfolio: () => void;
 }
 
@@ -80,6 +82,7 @@ export const ActionCenterView: React.FC<Props> = ({
   lang,
   onInspect,
   onToggleNotifications,
+  onTestTelegram,
   onGoPortfolio,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -171,22 +174,46 @@ export const ActionCenterView: React.FC<Props> = ({
               )}
               {lang === "ru" ? "Синк аддона" : "Addon Sync"}
             </span>
-            <button
-              onClick={() => onToggleNotifications(!notifOn)}
-              title={
-                lang === "ru"
-                  ? "Системные уведомления macOS (перебитые лоты, избранное, старый синк)"
-                  : "macOS notifications (undercuts, favorites, stale sync)"
-              }
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition ${
-                notifOn
-                  ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-300"
-                  : "border-[#262d40] bg-[#161a26] text-slate-400 hover:text-white"
-              }`}
-            >
-              {notifOn ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
-              {notifOn ? (lang === "ru" ? "Увед. ВКЛ" : "Alerts ON") : lang === "ru" ? "Увед. ВЫКЛ" : "Alerts OFF"}
-            </button>
+            <div className="flex items-center gap-1">
+              {data.telegram_configured && (
+                <button
+                  onClick={onTestTelegram}
+                  title={
+                    data.telegram_linked
+                      ? lang === "ru"
+                        ? "Отправить тест в Telegram (@flamio_ah_bot)"
+                        : "Send test message to Telegram"
+                      : lang === "ru"
+                      ? "Нажми /start в @flamio_ah_bot, затем нажми сюда для привязки"
+                      : "Press /start in @flamio_ah_bot, then click to link"
+                  }
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition ${
+                    data.telegram_linked
+                      ? "border-sky-500/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30"
+                      : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                  }`}
+                >
+                  <Send className="h-2.5 w-2.5" />
+                  TG
+                </button>
+              )}
+              <button
+                onClick={() => onToggleNotifications(!notifOn)}
+                title={
+                  lang === "ru"
+                    ? "Уведомления macOS + Telegram (перебитые лоты, избранное, старый синк)"
+                    : "macOS + Telegram alerts (undercuts, favorites, stale sync)"
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition ${
+                  notifOn
+                    ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-300"
+                    : "border-[#262d40] bg-[#161a26] text-slate-400 hover:text-white"
+                }`}
+              >
+                {notifOn ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
+                {notifOn ? (lang === "ru" ? "ВКЛ" : "ON") : lang === "ru" ? "ВЫКЛ" : "OFF"}
+              </button>
+            </div>
           </div>
           <div className="mt-1">
             {staleHours === null ? (

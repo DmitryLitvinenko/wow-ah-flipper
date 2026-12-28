@@ -705,6 +705,21 @@ export default function App() {
               lang={lang}
               onInspect={setInspectItemId}
               onGoPortfolio={() => setTab("portfolio")}
+              onTestTelegram={async () => {
+                try {
+                  const r = await api.testTelegram();
+                  if (r?.ok) {
+                    setActionsData((prev: any) =>
+                      prev ? { ...prev, telegram_linked: true } : prev
+                    );
+                    notify(lang === "ru" ? "Тест отправлен в Telegram!" : "Telegram test sent!");
+                  } else {
+                    notify(r?.error || "Telegram error");
+                  }
+                } catch (err: any) {
+                  notify(`Telegram error: ${err?.message || err}`);
+                }
+              }}
               onToggleNotifications={async (enabled) => {
                 await api.setNotifications(enabled);
                 setActionsData((prev: any) =>
