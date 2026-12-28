@@ -87,8 +87,91 @@ class TestTelegramBotV41(unittest.TestCase):
 
     help_msg = handle_bot_command("/start", lambda: sample_actions)
     self.assertIn("/buy", help_msg)
+    self.assertIn("/superbuy", help_msg)
     self.assertIn("/lots", help_msg)
     self.assertIn("/status", help_msg)
+
+  def test_superbuy_filters_strictly_and_excludes_held_items(self) -> None:
+    actions = {
+      "summary": {"cash_copper": 500_000},
+      "my_lots": [{"item_id": 10, "name": "Already Held", "qty_ah": 200}],
+      "buy": [
+        {
+          "item_id": 10,
+          "name": "Already Held",
+          "regime": "RANGE",
+          "buy_max": 100,
+          "sell_target": 200,
+          "suggested_qty": 500,
+          "suggested_budget": 50_000,
+          "est_profit_copper": 45_000,
+          "roi_pct": 90.0,
+          "est_daily_vol": 2000.0,
+          "sell_window": "6-24h",
+        },
+        {
+          "item_id": 20,
+          "name": "Tiny Profit Toy",
+          "regime": "UPTREND",
+          "buy_max": 100,
+          "sell_target": 180,
+          "suggested_qty": 50,
+          "suggested_budget": 5_000,
+          "est_profit_copper": 3_500,  # < 2g -> filtered out
+          "roi_pct": 70.0,
+          "est_daily_vol": 150.0,  # < 400/d -> filtered out
+          "sell_window": "6-24h",
+        },
+        {
+          "item_id": 30,
+          "name": "Super Crate",
+          "regime": "RANGE",
+          "buy_max": 2000,
+          "sell_target": 3300,
+          "suggested_qty": 40,
+          "suggested_budget": 80_000,
+          "est_profit_copper": 45_400,  # +4.5g
+          "roi_pct": 56.7,
+          "est_daily_vol": 900.0,
+          "sell_window": "6-24h",
+        },
+      ],
+    }
+    msg = handle_bot_command("/superbuy", lambda: actions)
+    self.assertIn("Super Crate", msg)
+    self.assertNotIn("Already Held", msg)
+    self.assertNotIn("Tiny Profit Toy", msg)
+
+  def test_item_price_lookup_via_command_or_plain_text(self) -> None:
+    def fake_lookup(query: str):
+      if "масло" in query.lower():
+        return {
+          "item_id": 3824,
+          "name": "Масло Тьмы",
+          "vendor_price": 150,
+          "is_1c_deposit": False,
+          "regime": {"regime": "DOWNTREND", "slope_pct_per_day": -14.2},
+          "stats": {
+            "current_min": 2500,
+            "min_p05": 2480,
+            "median_hist": 4500,
+            "max_p95": 7000,
+            "est_daily_vol": 4500,
+          },
+          "heatmap": {
+            "best_buy_window": {"window": "08-11", "median_min": 2500},
+            "best_sell_window": {"window": "20-23", "median_min": 4200},
+          },
+        }
+      return None
+
+    msg1 = handle_bot_command("/p Масло Тьмы", lambda: {}, lookup_item_fn=fake_lookup)
+    self.assertIn("Масло Тьмы", msg1)
+    self.assertIn("DOWNTREND", msg1)
+    self.assertIn("20-23", msg1)
+
+    msg2 = handle_bot_command("масло", lambda: {}, lookup_item_fn=fake_lookup)
+    self.assertIn("Масло Тьмы", msg2)
 
 
 if __name__ == "__main__":

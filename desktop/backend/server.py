@@ -1612,9 +1612,20 @@ def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
     target=lambda: SERVICE._load_history_cached() if SERVICE else None,
     daemon=True,
   ).start()
+  def _lookup_item_for_bot(query: str) -> dict[str, Any] | None:
+    if not SERVICE:
+      return None
+    res = SERVICE.search_items(query=query, lang="ru", limit=3)
+    items = res.get("items") or []
+    if not items:
+      return None
+    top_id = int(items[0]["item_id"])
+    return SERVICE.get_item_inspector(item_id=top_id, lang="ru", limit=168)
+
   tg_worker = TelegramBotWorker(
     repo_dir=ROOT_DIR,
     get_actions_fn=lambda: SERVICE.get_actions(lang="ru") if SERVICE else {},
+    lookup_item_fn=_lookup_item_for_bot,
     log_fn=SERVICE._append_watch_log if SERVICE else None,
   )
   tg_worker.start()

@@ -9,6 +9,28 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.request import Request, urlopen
 
+BOT_COMMANDS = [
+  {"command": "superbuy", "description": "🔥 Жирные сделки (ROI ≥35%, оборот ≥400/д, +2g+)"},
+  {"command": "buy", "description": "🛒 Все безопасные сделки сейчас"},
+  {"command": "lots", "description": "📦 Мои лоты и что с ними делать"},
+  {"command": "status", "description": "📊 Наличка, капитал и прогресс к 200g"},
+  {"command": "p", "description": "🔍 Проверить цену предмета: /p Масло Тьмы"},
+  {"command": "help", "description": "❓ Что умеет бот"},
+]
+
+MAIN_INLINE_KEYBOARD = {
+  "inline_keyboard": [
+    [
+      {"text": "🔥 Super Buy", "callback_data": "/superbuy"},
+      {"text": "🛒 Купить", "callback_data": "/buy"},
+    ],
+    [
+      {"text": "📦 Лоты", "callback_data": "/lots"},
+      {"text": "📊 Статус", "callback_data": "/status"},
+    ],
+  ]
+}
+
 
 def _fmt_gold(copper: int | None) -> str:
   if copper is None:
@@ -58,7 +80,7 @@ def save_telegram_chat_id(repo_dir: Path, chat_id: str) -> None:
 def extract_chat_id_from_updates(updates: dict[str, Any]) -> str:
   """Extract the latest user chat_id from Telegram getUpdates JSON."""
   for upd in reversed(updates.get("result") or []):
-    msg = upd.get("message") or upd.get("edited_message") or {}
+    msg = upd.get("message") or upd.get("edited_message") or (upd.get("callback_query") or {}).get("message") or {}
     chat = msg.get("chat") or {}
     cid = chat.get("id")
     if cid is not None:
@@ -75,17 +97,25 @@ def _tg_request(token: str, method: str, payload: dict[str, Any] | None = None, 
     return json.loads(resp.read().decode("utf-8"))
 
 
-def send_telegram_message(token: str, chat_id: str, text: str) -> bool:
-  """Send a plain/HTML message to Telegram."""
+def send_telegram_message(
+  token: str,
+  chat_id: str,
+  text: str,
+  with_keyboard: bool = True,
+) -> bool:
+  """Send an HTML message to Telegram with optional quick-action inline buttons."""
   if not token or not chat_id or not text:
     return False
+  payload: dict[str, Any] = {
+    "chat_id": chat_id,
+    "text": text,
+    "parse_mode": "HTML",
+    "disable_web_page_preview": True,
+  }
+  if with_keyboard:
+    payload["reply_markup"] = MAIN_INLINE_KEYBOARD
   try:
-    res = _tg_request(
-      token,
-      "sendMessage",
-      {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
-      timeout=10,
-    )
+    res = _tg_request(token, "sendMessage", payload, timeout=10)
     return bool(res.get("ok"))
   except Exception:
     return False
@@ -95,8 +125,8 @@ def format_buy_message(actions: dict[str, Any]) -> str:
   buys = actions.get("buy") or []
   cash = int((actions.get("summary") or {}).get("cash_copper") or 0)
   if not buys:
-    return f"<b>Что купить сейчас</b> (нал: {_fmt_gold(cash)})\nСейчас нет безопасных сделок — ждём следующий срез."
-  lines = [f"<b>Что купить сейчас</b> (нал: {_fmt_gold(cash)}, лимит 22%):"]
+    return f"<b>🛒 Что купить сейчас</b> (нал: {_fmt_gold(cash)})\nСейчас нет безопасных сделок — ждём следующий срез."
+  lines = [f"<b>🛒 Что купить сейчас</b> (нал: {_fmt_gold(cash)}, лимит 22%):"]
   for i, b in enumerate(buys[:6], 1):
     lines.append(
       f"{i}. <b>{b['name']}</b> [{b.get('regime', 'RANGE')}]\n"
@@ -107,17 +137,53 @@ def format_buy_message(actions: dict[str, Any]) -> str:
   return "\n".join(lines)
 
 
+def format_super_buy_message(actions: dict[str, Any]) -> str:
+  """Strict sniper filter: high ROI (>=35%), high liquidity (>=400/d), meaningful profit (>=2g), not already held."""
+  buys = actions.get("buy") or []
+  cash = int((actions.get("summary") or {}).get("cash_copper") or 0)
+  min_profit = 10_000 if (0 < cash < 200_000) else 20_000
+  held_ids = {int(l.get("item_id") or 0) for l in (actions.get("my_lots") or []) if int(l.get("qty_ah") or 0) > 0}
+
+  elite = [
+    b
+    for b in buys
+    if int(b.get("item_id") or 0) not in held_ids
+    and str(b.get("regime") or "").upper() in ("RANGE", "UPTREND", "RECOVERING")
+    and float(b.get("roi_pct") or 0.0) >= 35.0
+    and float(b.get("est_daily_vol") or 0.0) >= 400.0
+    and int(b.get("est_profit_copper") or 0) >= min_profit
+  ]
+  elite.sort(key=lambda b: (int(b.get("est_profit_copper") or 0), float(b.get("roi_pct") or 0.0)), reverse=True)
+
+  if not elite:
+    return (
+      f"<b>🔥 Super Buy</b> (нал: {_fmt_gold(cash)})\n"
+      f"Сейчас жирных сделок нет (фильтр: ROI ≥35%, оборот ≥400/д, профит ≥{_fmt_gold(min_profit)}, не на ауке).\n"
+      "Лучше подождать следующий срез или глянуть /buy."
+    )
+
+  lines = [f"<b>🔥 Super Buy — только жирные сделки</b> (нал: {_fmt_gold(cash)}):"]
+  for i, b in enumerate(elite[:4], 1):
+    lines.append(
+      f"{i}. <b>{b['name']}</b> [{b.get('regime', 'RANGE')}]\n"
+      f"   Купить: <b>{_fmt_gold(b['buy_max'])}</b> ×{b['suggested_qty']} ({_fmt_gold(b['suggested_budget'])})\n"
+      f"   Продать: <b>{_fmt_gold(b['sell_target'])}</b> · Окно: {b.get('sell_window', '6-24h')}\n"
+      f"   Профит: <b>+{_fmt_gold(b['est_profit_copper'])} (+{b['roi_pct']}%)</b> · оборот ≈{int(b.get('est_daily_vol') or 0)}/д"
+    )
+  return "\n".join(lines)
+
+
 def format_lots_message(actions: dict[str, Any]) -> str:
   lots = actions.get("my_lots") or []
   if not lots:
-    return "<b>Мои лоты</b>\nНет активных лотов на аукционе."
+    return "<b>📦 Мои лоты</b>\nНет активных лотов на аукционе."
   badge_map = {
     "CUT_LOSS": "🔴 РЕЗАТЬ",
     "REPRICE": "🟡 ПЕРЕСТАВИТЬ",
     "HOLD": "🔵 ДЕРЖАТЬ",
     "OK": "🟢 ТОП",
   }
-  lines = [f"<b>Мои лоты на аукционе ({len(lots)})</b>:"]
+  lines = [f"<b>📦 Мои лоты на аукционе ({len(lots)})</b>:"]
   for l in lots[:10]:
     badge = badge_map.get(l.get("action", "OK"), l.get("action", "OK"))
     adv = f" → <b>{_fmt_gold(l['suggested_price'])}</b>" if l.get("action") != "OK" else ""
@@ -133,7 +199,7 @@ def format_status_message(actions: dict[str, Any]) -> str:
   stale = actions.get("addon_stale_hours")
   stale_str = f"{stale}ч назад" if stale is not None else "нет данных"
   return (
-    "<b>AH Flipper — Статус</b>\n"
+    "<b>📊 AH Flipper — Статус</b>\n"
     f"Наличка: <b>{_fmt_gold(s.get('cash_copper'))}</b>\n"
     f"На ауке: <b>{_fmt_gold(s.get('ah_value_copper'))}</b>\n"
     f"Капитал: <b>{_fmt_gold(s.get('total_net_worth_copper'))}</b> ({s.get('goal_progress_pct', 0)}% от 200g)\n"
@@ -141,35 +207,99 @@ def format_status_message(actions: dict[str, Any]) -> str:
   )
 
 
-def handle_bot_command(text: str, get_actions_fn: Callable[[], dict[str, Any]]) -> str:
-  """Route incoming Telegram bot commands (/start, /buy, /lots, /status)."""
-  cmd = (text or "").strip().split()[0].lower().split("@")[0] if (text or "").strip() else ""
+def format_item_lookup_message(item: dict[str, Any]) -> str:
+  stats = item.get("stats") or {}
+  reg = item.get("regime") or {}
+  hm = item.get("heatmap") or {}
+  vp = int(item.get("vendor_price") or 0)
+  dep_str = "1c (залог 1 медь!)" if item.get("is_1c_deposit") else f"8ч: {_fmt_gold(int(vp * 0.15))} · 24ч: {_fmt_gold(int(vp * 0.45))}"
+  bb = hm.get("best_buy_window") or {}
+  bs = hm.get("best_sell_window") or {}
+  slope = reg.get("slope_pct_per_day", 0)
+  slope_s = f"{'+' if slope > 0 else ''}{slope}%/д"
+  lines = [
+    f"<b>🔍 {item.get('name')}</b> (#{item.get('item_id')})",
+    f"Тренд: <b>{reg.get('regime', 'RANGE')}</b> ({slope_s})",
+    f"Сейчас: <b>{_fmt_gold(stats.get('current_min'))}</b> | Медиана: <b>{_fmt_gold(stats.get('median_hist'))}</b>",
+    f"Коридор: {_fmt_gold(stats.get('min_p05'))} – {_fmt_gold(stats.get('max_p95'))} · Оборот ≈{int(stats.get('est_daily_vol') or 0)}/д",
+    f"Залог: {dep_str}",
+  ]
+  if bb.get("window") or bs.get("window"):
+    lines.append(
+      f"Окна: брать <b>{bb.get('window', '—')}</b> ({_fmt_gold(bb.get('median_min'))}) · "
+      f"продавать <b>{bs.get('window', '—')}</b> ({_fmt_gold(bs.get('median_min'))})"
+    )
+  return "\n".join(lines)
+
+
+def handle_bot_command(
+  text: str,
+  get_actions_fn: Callable[[], dict[str, Any]],
+  lookup_item_fn: Callable[[str], dict[str, Any] | None] | None = None,
+) -> str:
+  """Route incoming Telegram commands and plain-text item price queries."""
+  raw = (text or "").strip()
+  if not raw:
+    return _help_text()
+
+  parts = raw.split(maxsplit=1)
+  cmd = parts[0].lower().split("@")[0]
+  arg = parts[1].strip() if len(parts) > 1 else ""
+
+  if cmd in ("/superbuy", "супер", "жир"):
+    return format_super_buy_message(get_actions_fn())
   if cmd in ("/buy", "купить"):
     return format_buy_message(get_actions_fn())
   if cmd in ("/lots", "лоты"):
     return format_lots_message(get_actions_fn())
   if cmd in ("/status", "статус"):
     return format_status_message(get_actions_fn())
+  if cmd in ("/start", "/help", "помощь"):
+    return _help_text()
+  if cmd in ("/p", "/price", "/find"):
+    if not arg:
+      return "Напиши название предмета после /p, например:\n<code>/p Масло Тьмы</code>"
+    if lookup_item_fn:
+      found = lookup_item_fn(arg)
+      if found:
+        return format_item_lookup_message(found)
+    return f"Предмет «{arg}» не найден в базе."
+
+  # Plain text without slash -> quick item price lookup!
+  if not raw.startswith("/") and lookup_item_fn:
+    found = lookup_item_fn(raw)
+    if found:
+      return format_item_lookup_message(found)
+    return f"Предмет «{raw}» не найден. Используй кнопки ниже или /help."
+
+  return _help_text()
+
+
+def _help_text() -> str:
   return (
-    "<b>WoW AH Flipper Bot</b>\n"
-    "Доступные команды:\n"
-    "/buy — что купить сейчас (без падающих ножей)\n"
-    "/lots — статус твоих лотов и советы\n"
-    "/status — наличка, капитал и прогресс к 200g"
+    "<b>🤖 WoW AH Flipper Bot</b>\n"
+    "Все команды работают по запросу (без спама):\n\n"
+    "• /superbuy — <b>🔥 жирные сделки</b> (ROI ≥35%, оборот ≥400/д, профит ≥2g, не дублирует твои лоты)\n"
+    "• /buy — 🛒 все безопасные сделки сейчас\n"
+    "• /lots — 📦 твои лоты и точные советы\n"
+    "• /status — 📊 наличка, капитал и прогресс к 200g\n"
+    "• /p Название <i>(или просто напиши название предмета в чат)</i> — 🔍 цена, тренд, залог и окна продажи"
   )
 
 
 class TelegramBotWorker:
-  """Background long-polling thread for interactive Telegram commands."""
+  """Background long-polling thread for interactive Telegram commands & inline buttons."""
 
   def __init__(
     self,
     repo_dir: Path,
     get_actions_fn: Callable[[], dict[str, Any]],
+    lookup_item_fn: Callable[[str], dict[str, Any] | None] | None = None,
     log_fn: Callable[[str], None] | None = None,
   ) -> None:
     self.repo_dir = repo_dir
     self.get_actions_fn = get_actions_fn
+    self.lookup_item_fn = lookup_item_fn
     self.log_fn = log_fn
     self._stop = threading.Event()
     self._thread: threading.Thread | None = None
@@ -184,8 +314,17 @@ class TelegramBotWorker:
   def stop(self) -> None:
     self._stop.set()
 
+  def _register_menu(self, token: str) -> None:
+    try:
+      _tg_request(token, "setMyCommands", {"commands": BOT_COMMANDS}, timeout=10)
+    except Exception:
+      pass
+
   def _run(self) -> None:
     offset = 0
+    cfg0 = load_telegram_config(self.repo_dir)
+    if cfg0["token"]:
+      self._register_menu(cfg0["token"])
     if self.log_fn:
       self.log_fn("[Telegram] Bot listener started (@flamio_ah_bot)")
     while not self._stop.is_set():
@@ -198,14 +337,24 @@ class TelegramBotWorker:
         res = _tg_request(
           token,
           "getUpdates",
-          {"offset": offset, "timeout": 20, "allowed_updates": ["message"]},
+          {"offset": offset, "timeout": 20, "allowed_updates": ["message", "callback_query"]},
           timeout=25,
         )
         for upd in res.get("result") or []:
           offset = max(offset, int(upd.get("update_id") or 0) + 1)
-          msg = upd.get("message") or {}
-          chat_id = str((msg.get("chat") or {}).get("id") or "")
-          text = str(msg.get("text") or "")
+          cb = upd.get("callback_query")
+          if cb:
+            chat_id = str(((cb.get("message") or {}).get("chat") or {}).get("id") or "")
+            text = str(cb.get("data") or "")
+            try:
+              _tg_request(token, "answerCallbackQuery", {"callback_query_id": cb["id"]}, timeout=5)
+            except Exception:
+              pass
+          else:
+            msg = upd.get("message") or {}
+            chat_id = str((msg.get("chat") or {}).get("id") or "")
+            text = str(msg.get("text") or "")
+
           if not chat_id:
             continue
           if not cfg["chat_id"]:
@@ -213,10 +362,9 @@ class TelegramBotWorker:
             cfg["chat_id"] = chat_id
             if self.log_fn:
               self.log_fn(f"[Telegram] Linked chat_id={chat_id}")
-          # Only reply to the owner's chat_id once linked
           if cfg["chat_id"] and chat_id != cfg["chat_id"]:
             continue
-          reply = handle_bot_command(text, self.get_actions_fn)
-          send_telegram_message(token, chat_id, reply)
+          reply = handle_bot_command(text, self.get_actions_fn, lookup_item_fn=self.lookup_item_fn)
+          send_telegram_message(token, chat_id, reply, with_keyboard=True)
       except Exception:
         time.sleep(5)
