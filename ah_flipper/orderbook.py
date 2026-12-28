@@ -304,6 +304,11 @@ def analyze_orderbook(
     if trend == "FALLING_KNIFE":
       continue
 
+    from ah_flipper.analytics import classify_regime
+    regime_info = classify_regime(hist_rows)
+    if regime_info["block_buy"]:
+      continue
+
     est_daily_vol = _estimate_daily_volume(hist_rows, total_qty)
     recent_prices = tuple(int(h.get("min_unit") or 0) for h in hist_rows[-12:] if int(h.get("min_unit") or 0) > 0)
     if not recent_prices:

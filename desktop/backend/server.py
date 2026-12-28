@@ -28,6 +28,7 @@ if str(ROOT_DIR) not in sys.path:
 from ah_flipper import __version__
 from ah_flipper.analytics import (
   EVENT_PRESETS,
+  classify_regime,
   compute_auto_ladder,
   compute_demand_flow,
   compute_heatmap,
@@ -739,6 +740,7 @@ class FlipperService:
       "is_muted": item_id in muted,
       "my_position": my_position,
       "stats": stats,
+      "regime": classify_regime(series),
       "heatmap": heatmap,
       "ladder": ladder,
       "demand_flow": compute_demand_flow(series),
