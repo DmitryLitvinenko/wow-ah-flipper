@@ -26,6 +26,7 @@ if str(ROOT_DIR) not in sys.path:
   sys.path.insert(0, str(ROOT_DIR))
 
 from ah_flipper import __version__
+from ah_flipper.actions import build_buy_actions, build_my_lots_actions
 from ah_flipper.analytics import (
   EVENT_PRESETS,
   classify_regime,
@@ -37,6 +38,7 @@ from ah_flipper.analytics import (
   scan_anomalies,
   scan_patterns,
 )
+from ah_flipper.notifier import evaluate_notifications, send_macos_notification
 from ah_flipper.blizzard_api import BlizzardForeverClient
 from ah_flipper.config import load_blizzard_settings
 from ah_flipper.localization import ItemLocalizer
@@ -121,6 +123,8 @@ class FlipperService:
     self._catalog_syncing = False
     self._update_cache: tuple[float, dict[str, Any]] | None = None
     self._update_lock = threading.Lock()
+    self._actions_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+    self._notify_last_sent: dict[str, int] = {}
 
   def _get_blizz_client(self) -> BlizzardForeverClient | None:
     if self._blizz_client is not None:
@@ -871,6 +875,192 @@ class FlipperService:
       self._update_cache = None
       return res
 
+  def set_notifications_enabled(self, enabled: bool) -> dict[str, Any]:
+    self.storage.set_setting("notifications_enabled", "1" if enabled else "0")
+    return {"ok": True, "notifications_enabled": bool(enabled)}
+
+  def get_actions(self, lang: str = "ru", since_iso: str | None = None) -> dict[str, Any]:
+    """Unified 'What to do now' decision payload: cash-sized buys, lot actions, mail, win-rates."""
+    region, ruleset_id, house_id = self._get_target()
+    latest = self.storage.get_latest_snapshot_meta(region, ruleset_id, house_id)
+    snap_id = int((latest or {}).get("id") or 0)
+    fetched_at = str((latest or {}).get("fetched_at") or datetime.now(timezone.utc).isoformat())
+
+    portfolio = self.get_portfolio(lang=lang)
+    last_sync_ts = int(portfolio.get("last_sync_ts") or 0)
+    cache_key = (snap_id, last_sync_ts, lang, since_iso or "")
+    with self._cache_lock:
+      if cache_key in self._actions_cache:
+        return self._actions_cache[cache_key]
+
+    summary = portfolio.get("summary") or {}
+    cash_copper = int(summary.get("cash_copper") or 0)
+    cash_gold = max(10.0, cash_copper / 10_000.0) if cash_copper > 0 else 50.0
+
+    # Merge signals from Scanner, 1c Swings, and Patterns
+    raw_candidates: list[dict[str, Any]] = []
+    try:
+      sc = self.get_scanner(budget_gold=cash_gold, min_roi=15.0, lang=lang, since_iso=since_iso, top=20)
+      for op in sc.get("opportunities") or []:
+        raw_candidates.append(
+          {
+            "item_id": int(op["item_id"]),
+            "name": op.get("name"),
+            "icon_url": op.get("icon_url"),
+            "quality": op.get("quality"),
+            "category": op.get("category"),
+            "vendor_price": op.get("vendor_price"),
+            "is_1c_deposit": op.get("is_1c_deposit"),
+            "strategy": "scanner",
+            "buy_unit": int(op.get("buy_unit") or 0),
+            "sell_unit": int(op.get("target_sell_unit") or 0),
+            "est_daily_vol": float(op.get("est_daily_vol") or 100.0),
+            "regime": "RANGE",
+            "confidence": op.get("confidence") or "MEDIUM",
+            "sell_window": "19-23",
+            "comment": op.get("reason") or "",
+            "score": float(op.get("roi_pct") or 0.0) * 1.2 + (20.0 if op.get("confidence") == "HIGH" else 0.0),
+          }
+        )
+    except Exception:
+      pass
+
+    try:
+      sw = self.get_1c_swings(min_daily_vol=150, min_roi=20.0, lang=lang, since_iso=since_iso)
+      for it in (sw.get("items") or [])[:15]:
+        raw_candidates.append(
+          {
+            "item_id": int(it["item_id"]),
+            "name": it.get("name"),
+            "icon_url": it.get("icon_url"),
+            "quality": it.get("quality"),
+            "category": it.get("category"),
+            "vendor_price": it.get("vendor_price"),
+            "is_1c_deposit": True,
+            "strategy": "swings",
+            "buy_unit": int(it.get("current_min") or 0),
+            "sell_unit": int(it.get("median_hist") or 0),
+            "est_daily_vol": float(it.get("est_daily_vol") or 100.0),
+            "regime": it.get("regime") or "RANGE",
+            "confidence": "HIGH" if float(it.get("roi_to_med_pct") or 0) >= 35 else "MEDIUM",
+            "sell_window": "6-24h",
+            "comment": "Залог 1c · возврат к медиане" if lang == "ru" else "1c deposit · mean reversion",
+            "score": float(it.get("score") or 0.0) * 0.25,
+          }
+        )
+    except Exception:
+      pass
+
+    try:
+      pt = self.get_patterns(lang=lang, min_vol=150, since_iso=since_iso)
+      for p_item in (pt.get("items") or [])[:15]:
+        if not p_item.get("buy_now"):
+          continue
+        raw_candidates.append(
+          {
+            "item_id": int(p_item["item_id"]),
+            "name": p_item.get("name"),
+            "icon_url": p_item.get("icon_url"),
+            "quality": p_item.get("quality"),
+            "category": p_item.get("category"),
+            "vendor_price": p_item.get("vendor_price"),
+            "is_1c_deposit": p_item.get("is_1c_deposit"),
+            "strategy": "patterns",
+            "buy_unit": int(p_item.get("current_min") or 0),
+            "sell_unit": int(p_item.get("typical_sell") or 0),
+            "est_daily_vol": float(p_item.get("est_daily_vol") or 100.0),
+            "regime": "RANGE",
+            "confidence": "HIGH" if float(p_item.get("win_rate_pct") or 0) >= 70 else "MEDIUM",
+            "sell_window": str(p_item.get("sell_window") or "20-23"),
+            "comment": f"{p_item.get('pattern_type')} · WR {p_item.get('win_rate_pct')}%",
+            "score": float(p_item.get("score") or 0.0) * 0.6,
+          }
+        )
+    except Exception:
+      pass
+
+    # Verify exact 7-14d regime for top candidates
+    checked_candidates: list[dict[str, Any]] = []
+    seen_reg: dict[int, str] = {}
+    for c in raw_candidates:
+      iid = int(c["item_id"])
+      if iid not in seen_reg:
+        ser = self.storage.get_item_series(iid, region, ruleset_id, house_id, limit=336, since_iso=since_iso)
+        seen_reg[iid] = classify_regime(ser)["regime"] if ser else "RANGE"
+      c["regime"] = seen_reg[iid]
+      checked_candidates.append(c)
+
+    buy_actions = build_buy_actions(checked_candidates, cash_copper=cash_copper, max_bankroll_share=0.22, limit=10)
+
+    # Log top buy actions into Signal Journal and evaluate mature signals
+    if snap_id > 0 and buy_actions:
+      try:
+        self.storage.log_signals(snap_id, fetched_at, buy_actions[:8], max_rows=5000)
+        self.storage.evaluate_signal_outcomes(region=region, ruleset_id=ruleset_id, house_id=house_id)
+      except Exception:
+        pass
+    win_rates = self.storage.get_strategy_win_rates(days=7)
+
+    # Build per-lot actions for active AH positions
+    positions = portfolio.get("positions") or []
+    lot_regimes: dict[int, str] = {}
+    lot_windows: dict[int, str] = {}
+    for pos in positions:
+      if int(pos.get("qty_ah") or 0) <= 0:
+        continue
+      iid = int(pos["item_id"])
+      ser = self.storage.get_item_series(iid, region, ruleset_id, house_id, limit=336, since_iso=since_iso)
+      lot_regimes[iid] = classify_regime(ser)["regime"] if ser else "RANGE"
+      hm = compute_heatmap(ser, utc_offset_hours=2) if ser else {}
+      bw = (hm.get("best_sell_window") or {}).get("window")
+      if bw:
+        lot_windows[iid] = str(bw)
+
+    my_lots = build_my_lots_actions(positions, regimes_by_id=lot_regimes, sell_windows_by_id=lot_windows, lang=lang)
+    mail_items = [
+      {
+        "item_id": int(p["item_id"]),
+        "name": p.get("name"),
+        "icon_url": p.get("icon_url"),
+        "qty_mail": int(p.get("qty_mail") or 0),
+        "market_min_unit": int(p.get("market_min_unit") or 0),
+        "market_value_copper": int(p.get("qty_mail") or 0) * int(p.get("market_min_unit") or 0),
+      }
+      for p in positions
+      if int(p.get("qty_mail") or 0) > 0
+    ]
+
+    now_ts = int(time.time())
+    addon_stale_hours = round((now_ts - last_sync_ts) / 3600.0, 1) if last_sync_ts > 0 else None
+    notif_enabled = self.storage.get_setting("notifications_enabled", "0") == "1"
+
+    if notif_enabled:
+      try:
+        favs = (self.get_watchlist_enriched(lang=lang, since_iso=since_iso).get("items") or [])
+        alerts = evaluate_notifications(portfolio, favs, self._notify_last_sent, now_ts=now_ts)
+        for al in alerts[:3]:
+          if send_macos_notification(al["title"], al["message"]):
+            self._notify_last_sent[al["key"]] = now_ts
+      except Exception:
+        pass
+
+    result = {
+      "snapshot_id": snap_id,
+      "fetched_at": fetched_at,
+      "summary": summary,
+      "last_sync_ts": last_sync_ts,
+      "addon_stale_hours": addon_stale_hours,
+      "notifications_enabled": notif_enabled,
+      "win_rates": win_rates,
+      "buy": buy_actions,
+      "my_lots": my_lots,
+      "mail": mail_items,
+    }
+    with self._cache_lock:
+      self._actions_cache.clear()
+      self._actions_cache[cache_key] = result
+    return result
+
   def launch_watch_console(self, minute: int = 4, background: bool = False) -> dict[str, Any]:
     """Launch cli.py watch either as a detached background daemon (live in-app logs) or in macOS Terminal."""
     if self.get_status().get("watch_running"):
@@ -1145,6 +1335,10 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         force = q_str("force", "0") in ("1", "true", "yes")
         self._send_json(SERVICE.check_app_update(force=force))
         return
+      if path == "/api/actions":
+        since = q_str("since", "") or None
+        self._send_json(SERVICE.get_actions(lang=q_str("lang", "ru"), since_iso=since))
+        return
 
       # Serve built static frontend if present
       self._serve_static(path)
@@ -1220,6 +1414,9 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(res)
         if res.get("ok") and res.get("restarting"):
           schedule_app_restart()
+        return
+      if path == "/api/app/notifications":
+        self._send_json(SERVICE.set_notifications_enabled(bool(data.get("enabled"))))
         return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())

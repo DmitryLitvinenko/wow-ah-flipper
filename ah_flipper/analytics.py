@@ -866,6 +866,7 @@ def scan_patterns(
 def compute_demand_flow(series: list[dict[str, Any]]) -> dict[str, Any]:
   """Compute hourly net buyout vs listing flow and detect bulk/whale buyout events."""
   empty_summary = {
+    "estimated": True,
     "avg_hourly_buy": 0,
     "median_hourly_buy": 0,
     "max_hourly_buy": 0,
@@ -892,19 +893,24 @@ def compute_demand_flow(series: list[dict[str, Any]]) -> dict[str, Any]:
     prev_price = int(prev.get("min_unit") or 0)
     curr_price = int(curr.get("min_unit") or 0)
 
+    price_change_pct = (
+      round(((curr_price - prev_price) / prev_price) * 100.0, 1)
+      if prev_price > 0
+      else 0.0
+    )
+
     net_delta = curr_qty - prev_qty
-    bought_qty = max(0, -net_delta)
+    # Ignore qty drops accompanied by >10% price crash in the same hour (likely cancel/reprice, not buyout)
+    if net_delta < 0 and price_change_pct < -10.0:
+      bought_qty = 0
+    else:
+      bought_qty = max(0, -net_delta)
     listed_qty = max(0, net_delta)
     total_bought += bought_qty
     total_listed += listed_qty
     if bought_qty > 0:
       buy_values.append(bought_qty)
 
-    price_change_pct = (
-      round(((curr_price - prev_price) / prev_price) * 100.0, 1)
-      if prev_price > 0
-      else 0.0
-    )
     raw_points.append(
       {
         "fetched_at": curr.get("fetched_at"),
@@ -943,6 +949,7 @@ def compute_demand_flow(series: list[dict[str, Any]]) -> dict[str, Any]:
 
   return {
     "summary": {
+      "estimated": True,
       "avg_hourly_buy": avg_buy,
       "median_hourly_buy": med_buy,
       "max_hourly_buy": max_buy,

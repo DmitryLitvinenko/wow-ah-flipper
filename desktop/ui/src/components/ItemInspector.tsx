@@ -223,6 +223,22 @@ export const ItemInspector: React.FC<Props> = ({
                 {t.badge1cFull}
               </span>
             )}
+            {data?.regime?.regime && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
+                  data.regime.regime === "CRASH" || data.regime.regime === "DOWNTREND"
+                    ? "border-rose-500/50 bg-rose-500/20 text-rose-200"
+                    : data.regime.regime === "UPTREND"
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : data.regime.regime === "RECOVERING"
+                    ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                    : "border-slate-500/30 bg-slate-500/10 text-slate-300"
+                }`}
+              >
+                {data.regime.regime} ({data.regime.slope_pct_per_day > 0 ? "+" : ""}
+                {data.regime.slope_pct_per_day}%/д)
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -560,8 +576,8 @@ export const ItemInspector: React.FC<Props> = ({
                       <Activity className="h-4 w-4 text-emerald-400" />
                       <span>
                         {lang === "ru"
-                          ? "Поток продаж и скупка пачками (Δ объёма / час)"
-                          : "Buyout Flow & Bulk Buyers (Hourly Δ Qty)"}
+                          ? "Поток продаж и скупка пачками (≈ оценка Δ объёма / час)"
+                          : "Buyout Flow & Bulk Buyers (est. hourly Δ Qty)"}
                       </span>
                       <InfoTip
                         text={
