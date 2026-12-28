@@ -105,6 +105,7 @@ export default function App() {
           }
         }
       } catch (err: any) {
+        setUpdateInfo({ status: "error", update_available: false, error: err?.message || String(err) });
         if (!silent) notify(`Update check error: ${err?.message || err}`);
       } finally {
         setCheckingUpdate(false);
@@ -429,7 +430,7 @@ export default function App() {
                       : "Click to check GitHub for updates"
                   }
                   className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
-                    updateInfo?.status === "error"
+                    !updateInfo || updateInfo?.status === "error"
                       ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
                       : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
                   }`}
@@ -443,7 +444,7 @@ export default function App() {
                     ? lang === "ru"
                       ? "Проверка..."
                       : "Checking..."
-                    : updateInfo?.status === "error"
+                    : !updateInfo || updateInfo?.status === "error"
                     ? lang === "ru"
                       ? "Проверить"
                       : "Retry check"
