@@ -9,6 +9,7 @@ from pathlib import Path
 from ah_flipper.telegram_bot import (
   extract_chat_id_from_updates,
   format_buy_message,
+  format_hourly_digest,
   format_lots_message,
   format_status_message,
   handle_bot_command,
@@ -172,6 +173,57 @@ class TestTelegramBotV41(unittest.TestCase):
 
     msg2 = handle_bot_command("масло", lambda: {}, lookup_item_fn=fake_lookup)
     self.assertIn("Масло Тьмы", msg2)
+
+  def test_hourly_digest_combines_status_lots_and_buys_and_toggle(self) -> None:
+    sample = {
+      "summary": {
+        "cash_copper": 570_000,
+        "ah_value_copper": 590_000,
+        "total_net_worth_copper": 1_200_000,
+        "goal_progress_pct": 60.0,
+      },
+      "addon_stale_hours": 0.2,
+      "my_lots": [
+        {
+          "item_id": 279964,
+          "name": "Теплица",
+          "qty_ah": 50,
+          "action": "REPRICE",
+          "my_price": 3389,
+          "market_price": 3384,
+          "suggested_price": 3383,
+          "regime": "DOWNTREND",
+        }
+      ],
+      "buy": [
+        {
+          "item_id": 248706,
+          "name": "Ящик слитков",
+          "regime": "RANGE",
+          "buy_max": 2000,
+          "sell_target": 3300,
+          "suggested_qty": 40,
+          "suggested_budget": 80_000,
+          "est_profit_copper": 45_400,
+          "roi_pct": 56.7,
+          "est_daily_vol": 900.0,
+          "sell_window": "6-24h",
+        }
+      ],
+    }
+    digest = format_hourly_digest(sample)
+    self.assertIn("57g 00s", digest)
+    self.assertIn("Теплица", digest)
+    self.assertIn("Ящик слитков", digest)
+
+    state = {"enabled": True}
+    off_msg = handle_bot_command(
+      "/digest off",
+      lambda: sample,
+      set_digest_fn=lambda v: state.__setitem__("enabled", v),
+    )
+    self.assertFalse(state["enabled"])
+    self.assertIn("выкл", off_msg.lower())
 
 
 if __name__ == "__main__":

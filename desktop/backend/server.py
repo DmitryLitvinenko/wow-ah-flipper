@@ -302,7 +302,10 @@ class FlipperService:
     except Exception:
       watch_running = False
 
-    next_dt, next_sec = compute_next_snapshot_eta(minute=DEFAULT_WATCH_MINUTE)
+    watch_minute = self.storage.get_recommended_watch_minute(
+      region, ruleset_id, house_id, buffer_minutes=2, fallback=DEFAULT_WATCH_MINUTE
+    )
+    next_dt, next_sec = compute_next_snapshot_eta(minute=watch_minute)
 
     return {
       "version": __version__,
@@ -312,7 +315,7 @@ class FlipperService:
       "db_size_mb": db_size_mb,
       "db_limit_mb": MAX_DB_SIZE_MB,
       "db_usage_pct": db_usage_pct,
-      "watch_minute": DEFAULT_WATCH_MINUTE,
+      "watch_minute": watch_minute,
       "next_snapshot_at": next_dt.isoformat(),
       "next_snapshot_in_sec": next_sec,
       "db_warning": db_size_mb >= MAX_DB_SIZE_MB * 0.85,
@@ -1626,6 +1629,11 @@ def run_server(host: str = "127.0.0.1", port: int = 8741) -> None:
     repo_dir=ROOT_DIR,
     get_actions_fn=lambda: SERVICE.get_actions(lang="ru") if SERVICE else {},
     lookup_item_fn=_lookup_item_for_bot,
+    set_digest_fn=(
+      lambda enabled: SERVICE.storage.set_setting("telegram_hourly_digest", "1" if enabled else "0")
+      if SERVICE
+      else None
+    ),
     log_fn=SERVICE._append_watch_log if SERVICE else None,
   )
   tg_worker.start()

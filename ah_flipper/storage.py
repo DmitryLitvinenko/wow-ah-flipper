@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import math
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -1154,3 +1156,53 @@ class MarketStorage:
         (int(limit),),
       ).fetchall()
     return [dict(r) for r in rows]
+
+  def get_recommended_watch_minute(
+    self,
+    region: str,
+    ruleset_id: int,
+    house_id: int,
+    buffer_minutes: int = 2,
+    fallback: int = 4,
+  ) -> int:
+    """Infer optimal hourly collection minute from recent Blizzard Last-Modified headers."""
+    with self._connect() as conn:
+      rows = conn.execute(
+        """
+        SELECT last_modified
+        FROM snapshots
+        WHERE region = ? AND ruleset_id = ? AND house_id = ?
+          AND source_type = 'commodities' AND last_modified IS NOT NULL AND last_modified != ''
+        ORDER BY id DESC
+        LIMIT 5
+        """,
+        (region, ruleset_id, house_id),
+      ).fetchall()
+    headers = [str(r["last_modified"]) for r in rows if r["last_modified"]]
+    return infer_optimal_watch_minute(headers, buffer_minutes=buffer_minutes, fallback=fallback)
+
+
+def infer_optimal_watch_minute(
+  last_modified_headers: list[str],
+  buffer_minutes: int = 2,
+  fallback: int = 4,
+) -> int:
+  """Compute circular-safe target minute (Blizzard publish minute + buffer) modulo 60."""
+  mins: list[int] = []
+  for hdr in last_modified_headers:
+    try:
+      dt = parsedate_to_datetime(str(hdr).strip())
+      if dt is not None:
+        mins.append(int(dt.minute))
+    except Exception:
+      continue
+  if not mins:
+    return int(fallback) % 60
+  # Use circular mean on the 60-minute clock so 59 -> 00 wraps seamlessly
+  sin_sum = sum(math.sin(2.0 * math.pi * m / 60.0) for m in mins)
+  cos_sum = sum(math.cos(2.0 * math.pi * m / 60.0) for m in mins)
+  angle = math.atan2(sin_sum, cos_sum)
+  if angle < 0:
+    angle += 2.0 * math.pi
+  avg_min = int(round((angle / (2.0 * math.pi)) * 60.0)) % 60
+  return (avg_min + int(buffer_minutes)) % 60

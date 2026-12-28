@@ -15,6 +15,7 @@ BOT_COMMANDS = [
   {"command": "lots", "description": "📦 Мои лоты и что с ними делать"},
   {"command": "status", "description": "📊 Наличка, капитал и прогресс к 200g"},
   {"command": "p", "description": "🔍 Проверить цену предмета: /p Масло Тьмы"},
+  {"command": "digest", "description": "⏰ Вкл/выкл часовую сводку после среза: /digest on|off"},
   {"command": "help", "description": "❓ Что умеет бот"},
 ]
 
@@ -232,10 +233,52 @@ def format_item_lookup_message(item: dict[str, Any]) -> str:
   return "\n".join(lines)
 
 
+def format_hourly_digest(actions: dict[str, Any]) -> str:
+  """Compact all-in-one snapshot digest: Status + My Lots + Super Buy + Top Buy."""
+  parts = [
+    "<b>⏰ Свежий срез аукциона</b>",
+    format_status_message(actions),
+    "",
+    format_lots_message(actions),
+    "",
+    format_super_buy_message(actions),
+  ]
+  # Also append top-3 regular /buy if there are any buys
+  buys = actions.get("buy") or []
+  if buys:
+    top_lines = ["", "<b>🛒 Топ-3 /buy:</b>"]
+    for i, b in enumerate(buys[:3], 1):
+      top_lines.append(
+        f"{i}. <b>{b['name']}</b> [{b.get('regime', 'RANGE')}]: "
+        f"{_fmt_gold(b['buy_max'])} → {_fmt_gold(b['sell_target'])} "
+        f"(<b>+{b['roi_pct']}%</b>, ×{b['suggested_qty']})"
+      )
+    parts.append("\n".join(top_lines))
+  msg = "\n".join(parts)
+  return msg[:4000]
+
+
+def send_hourly_digest_if_enabled(
+  repo_dir: Path,
+  storage: Any,
+  get_actions_fn: Callable[[], dict[str, Any]],
+) -> bool:
+  """Send hourly snapshot digest to Telegram if token+chat_id are configured and digest is enabled."""
+  if storage.get_setting("telegram_hourly_digest", "1") != "1":
+    return False
+  cfg = load_telegram_config(repo_dir)
+  if not cfg["token"] or not cfg["chat_id"]:
+    return False
+  actions = get_actions_fn()
+  text = format_hourly_digest(actions)
+  return send_telegram_message(cfg["token"], cfg["chat_id"], text, with_keyboard=True)
+
+
 def handle_bot_command(
   text: str,
   get_actions_fn: Callable[[], dict[str, Any]],
   lookup_item_fn: Callable[[str], dict[str, Any] | None] | None = None,
+  set_digest_fn: Callable[[bool], None] | None = None,
 ) -> str:
   """Route incoming Telegram commands and plain-text item price queries."""
   raw = (text or "").strip()
@@ -245,6 +288,18 @@ def handle_bot_command(
   parts = raw.split(maxsplit=1)
   cmd = parts[0].lower().split("@")[0]
   arg = parts[1].strip() if len(parts) > 1 else ""
+
+  if cmd == "/digest":
+    val = arg.lower()
+    if val in ("off", "0", "выкл", "stop", "нет"):
+      if set_digest_fn:
+        set_digest_fn(False)
+      return "🔕 Часовая сводка после среза <b>выключена</b>. Вернуть: <code>/digest on</code>"
+    if val in ("on", "1", "вкл", "start", "да"):
+      if set_digest_fn:
+        set_digest_fn(True)
+      return "🔔 Часовая сводка после среза <b>включена</b> (будет приходить каждый час после нового среза)."
+    return "Управление часовой сводкой:\n• <code>/digest on</code> — включить\n• <code>/digest off</code> — выключить"
 
   if cmd in ("/superbuy", "супер", "жир"):
     return format_super_buy_message(get_actions_fn())
@@ -283,7 +338,8 @@ def _help_text() -> str:
     "• /buy — 🛒 все безопасные сделки сейчас\n"
     "• /lots — 📦 твои лоты и точные советы\n"
     "• /status — 📊 наличка, капитал и прогресс к 200g\n"
-    "• /p Название <i>(или просто напиши название предмета в чат)</i> — 🔍 цена, тренд, залог и окна продажи"
+    "• /p Название <i>(или просто напиши название предмета в чат)</i> — 🔍 цена, тренд, залог и окна продажи\n"
+    "• /digest on | off — ⏰ вкл/выкл авто-сводку каждый час после нового среза"
   )
 
 
@@ -295,11 +351,13 @@ class TelegramBotWorker:
     repo_dir: Path,
     get_actions_fn: Callable[[], dict[str, Any]],
     lookup_item_fn: Callable[[str], dict[str, Any] | None] | None = None,
+    set_digest_fn: Callable[[bool], None] | None = None,
     log_fn: Callable[[str], None] | None = None,
   ) -> None:
     self.repo_dir = repo_dir
     self.get_actions_fn = get_actions_fn
     self.lookup_item_fn = lookup_item_fn
+    self.set_digest_fn = set_digest_fn
     self.log_fn = log_fn
     self._stop = threading.Event()
     self._thread: threading.Thread | None = None
@@ -364,7 +422,12 @@ class TelegramBotWorker:
               self.log_fn(f"[Telegram] Linked chat_id={chat_id}")
           if cfg["chat_id"] and chat_id != cfg["chat_id"]:
             continue
-          reply = handle_bot_command(text, self.get_actions_fn, lookup_item_fn=self.lookup_item_fn)
+          reply = handle_bot_command(
+            text,
+            self.get_actions_fn,
+            lookup_item_fn=self.lookup_item_fn,
+            set_digest_fn=self.set_digest_fn,
+          )
           send_telegram_message(token, chat_id, reply, with_keyboard=True)
       except Exception:
         time.sleep(5)
