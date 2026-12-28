@@ -302,7 +302,10 @@ class FlipperService:
     except Exception:
       watch_running = False
 
-    next_dt, next_sec = compute_next_snapshot_eta(minute=DEFAULT_WATCH_MINUTE)
+    watch_minute = self.storage.get_recommended_watch_minute(
+      region, ruleset_id, house_id, buffer_minutes=2, fallback=DEFAULT_WATCH_MINUTE
+    )
+    next_dt, next_sec = compute_next_snapshot_eta(minute=watch_minute)
 
     return {
       "version": __version__,
@@ -312,7 +315,7 @@ class FlipperService:
       "db_size_mb": db_size_mb,
       "db_limit_mb": MAX_DB_SIZE_MB,
       "db_usage_pct": db_usage_pct,
-      "watch_minute": DEFAULT_WATCH_MINUTE,
+      "watch_minute": watch_minute,
       "next_snapshot_at": next_dt.isoformat(),
       "next_snapshot_in_sec": next_sec,
       "db_warning": db_size_mb >= MAX_DB_SIZE_MB * 0.85,

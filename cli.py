@@ -357,6 +357,19 @@ def cmd_watch(args: argparse.Namespace) -> int:
       if args.interval is not None:
         wait_sec = max(60.0, float(args.interval) * 60.0)
       else:
+        settings = load_blizzard_settings(BASE_DIR)
+        region = (args.region or settings.region).lower()
+        ruleset_id = int(args.ruleset or settings.ruleset_id)
+        house_id = int(args.house or settings.house_id)
+        auto_min = MarketStorage(DB_PATH).get_recommended_watch_minute(
+          region, ruleset_id, house_id, buffer_minutes=2, fallback=args.minute
+        )
+        if auto_min != args.minute:
+          _log_watch(
+            f"Auto-tuned watch schedule: XX:{args.minute:02d} -> XX:{auto_min:02d} (Blizzard Last-Modified + 2m)",
+            log_path=log_path,
+          )
+          args.minute = auto_min
         wait_sec = seconds_until_next_minute(now, args.minute)
       next_dt = now + timedelta(seconds=wait_sec)
       _log_watch(
