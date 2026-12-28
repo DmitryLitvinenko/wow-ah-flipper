@@ -904,12 +904,12 @@ class FlipperService:
     if not chat_id:
       return {
         "ok": False,
-        "error": "Нажми /start в боте @flamio_ah_bot и попробуй снова",
+        "error": "Нажми /start в своём Telegram-боте и попробуй снова",
       }
     ok = send_telegram_message(
       token,
       chat_id,
-      "<b>AH Flipper v4.1 подключён!</b>\nНапиши /buy, /lots или /status.",
+      "<b>AH Flipper v5.0 подключён!</b>\nНапиши /superbuy, /buy, /lots или /status.",
     )
     return {"ok": ok, "chat_id": chat_id, "error": "" if ok else "Failed to send message"}
 

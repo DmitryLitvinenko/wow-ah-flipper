@@ -181,11 +181,11 @@ export const ActionCenterView: React.FC<Props> = ({
                   title={
                     data.telegram_linked
                       ? lang === "ru"
-                        ? "Отправить тест в Telegram (@flamio_ah_bot)"
+                        ? "Отправить тест в Telegram"
                         : "Send test message to Telegram"
                       : lang === "ru"
-                      ? "Нажми /start в @flamio_ah_bot, затем нажми сюда для привязки"
-                      : "Press /start in @flamio_ah_bot, then click to link"
+                      ? "Нажми /start в своём Telegram-боте, затем нажми сюда для привязки"
+                      : "Press /start in your Telegram bot, then click to link"
                   }
                   className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition ${
                     data.telegram_linked

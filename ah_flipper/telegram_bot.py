@@ -326,7 +326,7 @@ class TelegramBotWorker:
     if cfg0["token"]:
       self._register_menu(cfg0["token"])
     if self.log_fn:
-      self.log_fn("[Telegram] Bot listener started (@flamio_ah_bot)")
+      self.log_fn("[Telegram] Bot listener started")
     while not self._stop.is_set():
       cfg = load_telegram_config(self.repo_dir)
       token = cfg["token"]
