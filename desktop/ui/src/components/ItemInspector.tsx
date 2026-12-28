@@ -14,6 +14,7 @@ import {
 } from "recharts";
 import { Calculator, Clock, Copy, Layers, Star, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
+import { computeChartScale, ScaleMode } from "../chartScale";
 import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
 import { dict, Lang, WEEKDAYS_RU } from "../i18n";
 import { InfoTip } from "./InfoTip";
@@ -42,6 +43,7 @@ export const ItemInspector: React.FC<Props> = ({
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [limit, setLimit] = useState(168);
+  const [scaleMode, setScaleMode] = useState<ScaleMode>("smart");
   const [qty, setQty] = useState(100);
   const [buyPriceInput, setBuyPriceInput] = useState<string>("");
   const [copied, setCopied] = useState(false);
@@ -86,12 +88,19 @@ export const ItemInspector: React.FC<Props> = ({
   const chartData = (data?.series || []).map((r: any) => ({
     ts: formatLocalShortDateTime(r.fetched_at, lang),
     epochSec: Math.floor(new Date(r.fetched_at).getTime() / 1000),
-    min: r.min_unit,
-    p10: r.p10_unit,
-    p25: r.p25_unit || r.p10_unit,
-    median: r.median_unit,
+    min: Math.max(scaleMode === "log" ? 1 : 0, r.min_unit || 0),
+    p10: Math.max(scaleMode === "log" ? 1 : 0, r.p10_unit || 0),
+    p25: Math.max(scaleMode === "log" ? 1 : 0, r.p25_unit || r.p10_unit || 0),
+    median: Math.max(scaleMode === "log" ? 1 : 0, r.median_unit || 0),
     qty: r.total_qty,
   }));
+
+  const scaleCfg = computeChartScale(
+    chartData,
+    scaleMode,
+    myPos?.avg_buy_unit,
+    myPos?.my_ah_min_unit
+  );
 
   const tradeDots: Array<{ ts: string; price: number; side: string; qty: number }> = [];
   if (myPos?.trades?.length && chartData.length) {
@@ -340,32 +349,71 @@ export const ItemInspector: React.FC<Props> = ({
               )}
 
               <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
-                <div className="mb-3 flex items-center justify-between">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-medium text-white">
                     <TrendingUp className="h-4 w-4 text-indigo-400" />
                     {t.inspPriceChart}
                   </div>
-                  <div className="flex gap-1 rounded-lg bg-[#0b0d12] p-1 text-xs">
-                    {[
-                      { label: t.tf24h, val: 24 },
-                      { label: t.tf72h, val: 72 },
-                      { label: t.tf7d, val: 168 },
-                      { label: t.tfAll, val: 336 },
-                    ].map((tf) => (
-                      <button
-                        key={tf.val}
-                        onClick={() => setLimit(tf.val)}
-                        className={`rounded px-2.5 py-1 font-medium ${
-                          limit === tf.val
-                            ? "bg-indigo-500/25 text-indigo-300"
-                            : "text-slate-400 hover:text-slate-200"
-                        }`}
-                      >
-                        {tf.label}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex gap-1 rounded-lg bg-[#0b0d12] p-1 text-xs">
+                      {(
+                        [
+                          { id: "smart", label: lang === "ru" ? "Без спайков" : "No spikes" },
+                          { id: "log", label: lang === "ru" ? "Лог" : "Log" },
+                          { id: "full", label: lang === "ru" ? "Полный" : "Full" },
+                        ] as Array<{ id: ScaleMode; label: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          onClick={() => setScaleMode(m.id)}
+                          className={`rounded px-2 py-1 font-medium transition ${
+                            scaleMode === m.id
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-1 rounded-lg bg-[#0b0d12] p-1 text-xs">
+                      {[
+                        { label: t.tf24h, val: 24 },
+                        { label: t.tf72h, val: 72 },
+                        { label: t.tf7d, val: 168 },
+                        { label: t.tfAll, val: 336 },
+                      ].map((tf) => (
+                        <button
+                          key={tf.val}
+                          onClick={() => setLimit(tf.val)}
+                          className={`rounded px-2.5 py-1 font-medium ${
+                            limit === tf.val
+                              ? "bg-indigo-500/25 text-indigo-300"
+                              : "text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
+
+                {scaleCfg.clipped && (
+                  <div className="mb-2 flex items-center justify-between rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                    <span>
+                      {lang === "ru"
+                        ? `Спайки выше ${formatCopper(scaleCfg.clippedMax)} обрезаны (пик ${formatCopper(scaleCfg.peakValue)}) — реальная цена видна при наведении`
+                        : `Spikes above ${formatCopper(scaleCfg.clippedMax)} clipped (peak ${formatCopper(scaleCfg.peakValue)}) — hover for exact values`}
+                    </span>
+                    <button
+                      onClick={() => setScaleMode("full")}
+                      className="ml-3 shrink-0 font-semibold text-amber-300 underline hover:text-white"
+                    >
+                      {lang === "ru" ? "Показать полный" : "Show full"}
+                    </button>
+                  </div>
+                )}
 
                 <div className="h-56 w-full">
                   <ResponsiveContainer width="100%" height="100%">
@@ -373,6 +421,9 @@ export const ItemInspector: React.FC<Props> = ({
                       <CartesianGrid stroke="#1e2436" strokeDasharray="3 3" />
                       <XAxis dataKey="ts" tick={{ fill: "#64748b", fontSize: 10 }} minTickGap={30} />
                       <YAxis
+                        scale={scaleCfg.scale}
+                        domain={scaleCfg.domain}
+                        allowDataOverflow={true}
                         tick={{ fill: "#64748b", fontSize: 10 }}
                         tickFormatter={(v) => formatCopper(v)}
                         width={64}

@@ -80,13 +80,18 @@ export const api = {
   },
   searchItems: (q: string, lang: Lang) =>
     req<any>(`/api/search?q=${encodeURIComponent(q)}&lang=${lang}`),
-  launchWatchConsole: (minute = 4) =>
+  launchWatchConsole: (minute = 4, background = false) =>
     req<any>("/api/console/launch-watch", {
       method: "POST",
-      body: JSON.stringify({ minute }),
+      body: JSON.stringify({ minute, background }),
     }),
   stopWatchConsole: () =>
     req<any>("/api/console/stop-watch", {
+      method: "POST",
+      body: "{}",
+    }),
+  clearLogs: () =>
+    req<any>("/api/logs/clear", {
       method: "POST",
       body: "{}",
     }),
@@ -97,6 +102,13 @@ export const api = {
     }),
   restartApp: () =>
     req<any>("/api/app/restart", {
+      method: "POST",
+      body: "{}",
+    }),
+  checkUpdate: (force = false) =>
+    req<any>(`/api/app/update/check${force ? "?force=1" : ""}`),
+  applyUpdate: () =>
+    req<any>("/api/app/update/apply", {
       method: "POST",
       body: "{}",
     }),

@@ -1,4 +1,4 @@
-# WoW Forever AH Flipper — `v3.4.0`
+# WoW Forever AH Flipper — `v3.5.0`
 
 Desktop trading terminal, companion WoW addon (`AHFlipperSync`), and zero-dependency Python CLI for monitoring and flipping on **World of Warcraft: Forever** Auction Houses via the official **Blizzard Game Data API** (`dynamic-forever-*` & `static-forever-*`).
 
