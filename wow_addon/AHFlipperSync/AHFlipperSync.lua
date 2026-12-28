@@ -1,4 +1,4 @@
--- AHFlipperSync v3.8.0
+-- AHFlipperSync v5.2.0
 -- Passive, zero-UI SavedVariables sync for AH Flipper Desktop (WoW Forever / Classic)
 
 local ADDON_NAME = ...
@@ -276,7 +276,11 @@ local function ScanOwnedAuctions()
     end
   end
 
-  char.auctions = list
+  -- Never wipe saved auctions if AH window is already closed and API returned empty
+  local ahOpen = (AuctionHouseFrame and AuctionHouseFrame:IsShown()) or (AuctionFrame and AuctionFrame:IsShown())
+  if #list > 0 or ahOpen then
+    char.auctions = list
+  end
   char.money = GetMoney() or 0
   char.updated_at = time()
 end
@@ -378,7 +382,6 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
     ScanBags()
     RequestOwnedAuctionsRefresh()
   elseif event == "AUCTION_HOUSE_CLOSED" then
-    ScanOwnedAuctions()
     ScanBags()
   elseif event == "OWNED_AUCTIONS_UPDATED" then
     ScanOwnedAuctions()

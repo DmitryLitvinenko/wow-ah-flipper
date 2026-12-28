@@ -263,20 +263,11 @@ export const PortfolioView: React.FC<Props> = ({
         </div>
 
         <div className="bg-[#111520] border border-[#1f2536] rounded-xl p-4">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center justify-between">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">
             <span>{tr.portNetWorth}</span>
-            <span className="font-mono text-indigo-300">
-              {summary.goal_progress_pct}% / {formatCopper(summary.goal_copper)}
-            </span>
           </div>
           <div className="text-xl font-mono font-bold text-white mt-1">
             {formatCopper(summary.total_net_worth_copper)}
-          </div>
-          <div className="w-full h-1.5 bg-[#1a2030] rounded-full overflow-hidden mt-2">
-            <div
-              className="h-full bg-gradient-to-r from-emerald-500 to-indigo-500 transition-all"
-              style={{ width: `${Math.min(100, summary.goal_progress_pct)}%` }}
-            />
           </div>
         </div>
       </div>

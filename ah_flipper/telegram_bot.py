@@ -13,7 +13,7 @@ BOT_COMMANDS = [
   {"command": "superbuy", "description": "🔥 Жирные сделки (ROI ≥35%, оборот ≥400/д, +2g+)"},
   {"command": "buy", "description": "🛒 Все безопасные сделки сейчас"},
   {"command": "lots", "description": "📦 Мои лоты и что с ними делать"},
-  {"command": "status", "description": "📊 Наличка, капитал и прогресс к 200g"},
+  {"command": "status", "description": "📊 Наличка, аукцион и общий капитал"},
   {"command": "p", "description": "🔍 Проверить цену предмета: /p Масло Тьмы"},
   {"command": "digest", "description": "⏰ Вкл/выкл часовую сводку после среза: /digest on|off"},
   {"command": "help", "description": "❓ Что умеет бот"},
@@ -203,7 +203,7 @@ def format_status_message(actions: dict[str, Any]) -> str:
     "<b>📊 AH Flipper — Статус</b>\n"
     f"Наличка: <b>{_fmt_gold(s.get('cash_copper'))}</b>\n"
     f"На ауке: <b>{_fmt_gold(s.get('ah_value_copper'))}</b>\n"
-    f"Капитал: <b>{_fmt_gold(s.get('total_net_worth_copper'))}</b> ({s.get('goal_progress_pct', 0)}% от 200g)\n"
+    f"Капитал: <b>{_fmt_gold(s.get('total_net_worth_copper'))}</b>\n"
     f"Синк аддона: {stale_str}"
   )
 
@@ -337,7 +337,7 @@ def _help_text() -> str:
     "• /superbuy — <b>🔥 жирные сделки</b> (ROI ≥35%, оборот ≥400/д, профит ≥2g, не дублирует твои лоты)\n"
     "• /buy — 🛒 все безопасные сделки сейчас\n"
     "• /lots — 📦 твои лоты и точные советы\n"
-    "• /status — 📊 наличка, капитал и прогресс к 200g\n"
+    "• /status — 📊 наличка, аукцион и общий капитал\n"
     "• /p Название <i>(или просто напиши название предмета в чат)</i> — 🔍 цена, тренд, залог и окна продажи\n"
     "• /digest on | off — ⏰ вкл/выкл авто-сводку каждый час после нового среза"
   )
