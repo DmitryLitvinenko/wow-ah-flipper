@@ -4,7 +4,9 @@ import {
   Check,
   CheckCircle2,
   Coins,
+  Compass,
   Download,
+  MoreHorizontal,
   Plus,
   Power,
   PowerOff,
@@ -21,6 +23,7 @@ import {
 import { api } from "./api";
 import { formatLocalTime } from "./format";
 import { dict, Lang } from "./i18n";
+import { ActionCenterView } from "./components/ActionCenterView";
 import { ItemInspector } from "./components/ItemInspector";
 import { InfoTip } from "./components/InfoTip";
 import { MarketTable } from "./components/MarketTable";
@@ -29,7 +32,8 @@ import { PortfolioView } from "./components/PortfolioView";
 import { SearchChartsView } from "./components/SearchChartsView";
 import { ConsoleDrawer } from "./components/ConsoleDrawer";
 
-type Tab = "scanner" | "swings" | "anomalies" | "patterns" | "favorites" | "portfolio" | "search";
+type Tab = "actions" | "signals" | "favorites" | "portfolio" | "search";
+type SignalSubTab = "scanner" | "swings" | "anomalies" | "patterns";
 
 function buildDateList(minDate: string, maxDate: string): string[] {
   if (!minDate || !maxDate) return [];
@@ -47,7 +51,10 @@ export default function App() {
   const [lang, setLang] = useState<Lang>("ru");
   const t = dict[lang];
 
-  const [tab, setTab] = useState<Tab>("scanner");
+  const [tab, setTab] = useState<Tab>("actions");
+  const [signalSubTab, setSignalSubTab] = useState<SignalSubTab>("scanner");
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [actionsData, setActionsData] = useState<any>(null);
   const [status, setStatus] = useState<any>(null);
   const [scanner, setScanner] = useState<any>(null);
   const [swings, setSwings] = useState<any>(null);
@@ -105,6 +112,7 @@ export default function App() {
           }
         }
       } catch (err: any) {
+        setUpdateInfo({ status: "error", update_available: false, error: err?.message || String(err) });
         if (!silent) notify(`Update check error: ${err?.message || err}`);
       } finally {
         setCheckingUpdate(false);
@@ -151,6 +159,7 @@ export default function App() {
 
     // Progressive non-blocking fetches: fast endpoints render in ~15ms without waiting on heavy scans
     api.getStatus().then((st) => seq === reqSeqRef.current && setStatus(st)).catch(handleErr);
+    api.getActions(lang, sinceDate).then((ac) => seq === reqSeqRef.current && setActionsData(ac)).catch(() => {});
     api.getWatchlist(lang, sinceDate).then((fav) => seq === reqSeqRef.current && setFavorites(fav)).catch(() => {});
     api.portfolio(lang).then((pf) => seq === reqSeqRef.current && setPortfolio(pf)).catch(() => {});
     api.getScanner(budget, minRoi, lang, sinceDate).then((sc) => seq === reqSeqRef.current && setScanner(sc)).catch(handleErr);
@@ -429,7 +438,7 @@ export default function App() {
                       : "Click to check GitHub for updates"
                   }
                   className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
-                    updateInfo?.status === "error"
+                    !updateInfo || updateInfo?.status === "error"
                       ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
                       : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
                   }`}
@@ -443,7 +452,7 @@ export default function App() {
                     ? lang === "ru"
                       ? "Проверка..."
                       : "Checking..."
-                    : updateInfo?.status === "error"
+                    : !updateInfo || updateInfo?.status === "error"
                     ? lang === "ru"
                       ? "Проверить"
                       : "Retry check"
@@ -456,17 +465,25 @@ export default function App() {
 
         <nav className="flex-1 space-y-1 p-3">
           {[
-            { id: "scanner", label: t.navScanner, icon: Sparkles, count: filteredOpps.length },
-            { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
-            { id: "anomalies", label: t.navAnomalies, icon: Zap, count: anomalies?.count },
-            { id: "patterns", label: t.navPatterns, icon: Repeat, count: patterns?.count },
-            { id: "favorites", label: t.navFavorites, icon: Star, count: favorites?.count },
+            {
+              id: "actions",
+              label: lang === "ru" ? "Что делать" : "Action Center",
+              icon: Compass,
+              count: (actionsData?.buy?.length || 0) + (actionsData?.my_lots?.filter((l: any) => l.action !== "OK").length || 0),
+            },
+            {
+              id: "signals",
+              label: lang === "ru" ? "Сигналы" : "Signals",
+              icon: Sparkles,
+              count: filteredOpps.length,
+            },
             {
               id: "portfolio",
               label: t.navPortfolio,
               icon: Wallet,
               count: portfolio?.summary?.positions_count,
             },
+            { id: "favorites", label: t.navFavorites, icon: Star, count: favorites?.count },
             {
               id: "search",
               label: t.navSearch,
@@ -630,30 +647,118 @@ export default function App() {
               {t.collectNow}
             </button>
 
-            <button
-              onClick={handleRestartApp}
-              className="flex items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
-              title={t.tipRestart}
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-              {t.restartApp}
-            </button>
-
-            <button
-              onClick={handleShutdownApp}
-              className="flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
-              title={t.tipShutdown}
-            >
-              <PowerOff className="h-3.5 w-3.5" />
-              {t.shutdownApp}
-            </button>
+            <div className="relative">
+              <button
+                onClick={() => setMenuOpen((v) => !v)}
+                className="flex items-center gap-1 rounded-xl border border-[#262d40] bg-[#151a27] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-[#1c2335] hover:text-white"
+                title={lang === "ru" ? "Управление приложением" : "App controls"}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+              {menuOpen && (
+                <div
+                  onMouseLeave={() => setMenuOpen(false)}
+                  className="absolute right-0 mt-1.5 w-48 rounded-xl border border-[#262d40] bg-[#111520] p-1.5 shadow-2xl z-50 space-y-1 text-xs"
+                >
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleCheckUpdate(true, false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-[#1c2335]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-emerald-400" />
+                    {lang === "ru" ? "Проверить обновления" : "Check updates"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleRestartApp();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-indigo-200 hover:bg-indigo-500/15"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    {t.restartApp}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleShutdownApp();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-200 hover:bg-rose-500/15"
+                  >
+                    <PowerOff className="h-3.5 w-3.5" />
+                    {t.shutdownApp}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
         {/* Content */}
         <main className="flex-1 overflow-y-auto p-6">
-          {/* TAB 1: BUY SCANNER */}
-          {tab === "scanner" && (
+          {/* TAB 0: ACTION CENTER ("Что делать сейчас") */}
+          {tab === "actions" && (
+            <ActionCenterView
+              data={actionsData}
+              lang={lang}
+              onInspect={setInspectItemId}
+              onGoPortfolio={() => setTab("portfolio")}
+              onToggleNotifications={async (enabled) => {
+                await api.setNotifications(enabled);
+                setActionsData((prev: any) =>
+                  prev ? { ...prev, notifications_enabled: enabled } : prev
+                );
+                notify(
+                  enabled
+                    ? lang === "ru"
+                      ? "Уведомления macOS включены"
+                      : "macOS alerts enabled"
+                    : lang === "ru"
+                    ? "Уведомления macOS выключены"
+                    : "macOS alerts disabled"
+                );
+              }}
+            />
+          )}
+
+          {/* TAB 1: UNIFIED SIGNALS SUB-TABS */}
+          {tab === "signals" && (
+            <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1f2536] bg-[#111520] p-1.5 text-xs">
+              {[
+                { id: "scanner", label: t.navScanner, icon: Sparkles, count: filteredOpps.length },
+                { id: "swings", label: t.navSwings, icon: Coins, count: swings?.count },
+                { id: "anomalies", label: t.navAnomalies, icon: Zap, count: anomalies?.count },
+                { id: "patterns", label: t.navPatterns, icon: Repeat, count: patterns?.count },
+              ].map((st) => {
+                const Icon = st.icon;
+                const active = signalSubTab === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    onClick={() => setSignalSubTab(st.id as SignalSubTab)}
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                      active
+                        ? "bg-indigo-500/20 text-indigo-200 border border-indigo-500/35"
+                        : "text-slate-400 hover:bg-[#181e2c] hover:text-slate-200 border border-transparent"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{st.label}</span>
+                    {st.count !== undefined && (
+                      <span className="rounded bg-[#1a2030] px-1.5 py-0.2 font-mono text-[10px]">
+                        {st.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* SUB-TAB 1: BUY SCANNER */}
+          {tab === "signals" && signalSubTab === "scanner" && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
                 <div className="flex flex-wrap items-center gap-6">
@@ -703,7 +808,7 @@ export default function App() {
           )}
 
           {/* TAB 2: 1C-DEPOSIT SWINGS */}
-          {tab === "swings" && (
+          {tab === "signals" && signalSubTab === "swings" && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
                 <div>
@@ -748,7 +853,7 @@ export default function App() {
           )}
 
           {/* TAB 3: ANOMALIES */}
-          {tab === "anomalies" && (
+          {tab === "signals" && signalSubTab === "anomalies" && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#1f2536] bg-[#111520] p-4">
                 <div>
@@ -792,7 +897,7 @@ export default function App() {
             </div>
           )}
 
-          {tab === "patterns" && (
+          {tab === "signals" && signalSubTab === "patterns" && (
             <PatternsView
               data={patterns}
               lang={lang}

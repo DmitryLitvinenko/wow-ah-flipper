@@ -417,6 +417,9 @@ def scan_1c_deposit_swings(
       continue
     if stats["roi_to_med_pct"] < min_roi:
       continue
+    reg = classify_regime(series)
+    if reg["block_buy"]:
+      continue
     buy_ceiling = max(stats["min_p05"], int(round(stats["median_hist"] * 0.78)))
     score = max(0.0, stats["roi_to_med_pct"]) * (min(stats["est_daily_vol"], 5000) ** 0.35)
     results.append(
@@ -425,6 +428,8 @@ def scan_1c_deposit_swings(
         "name": str(row["name"]),
         "vendor_price": row["vendor_price"],
         "is_1c_deposit": True,
+        "regime": reg["regime"],
+        "slope_pct_per_day": reg["slope_pct_per_day"],
         "buy_ceiling": buy_ceiling,
         "score": round(score, 1),
         **stats,
@@ -663,6 +668,9 @@ def scan_patterns(
     stats = compute_troll_filtered_stats(series)
     if stats["est_daily_vol"] < min_daily_vol or stats["current_min"] < 50:
       continue
+    reg = classify_regime(series, tz_offset_hours=utc_offset_hours)
+    if reg["block_buy"]:
+      continue
 
     loc = locales.get(iid) or {}
     meta = meta_map.get(iid) or {}
@@ -853,3 +861,188 @@ def scan_patterns(
       per_type[t] = per_type.get(t, 0) + 1
       balanced.append(r)
   return balanced[:limit]
+
+
+def compute_demand_flow(series: list[dict[str, Any]]) -> dict[str, Any]:
+  """Compute hourly net buyout vs listing flow and detect bulk/whale buyout events."""
+  empty_summary = {
+    "estimated": True,
+    "avg_hourly_buy": 0,
+    "median_hourly_buy": 0,
+    "max_hourly_buy": 0,
+    "bulk_threshold": 0,
+    "bulk_events_count": 0,
+    "whale_resets_count": 0,
+    "total_bought": 0,
+    "total_listed": 0,
+    "pressure": "balanced",
+  }
+  if len(series) < 2:
+    return {"summary": empty_summary, "points": []}
+
+  raw_points: list[dict[str, Any]] = []
+  buy_values: list[int] = []
+  total_bought = 0
+  total_listed = 0
+
+  for idx in range(1, len(series)):
+    prev = series[idx - 1]
+    curr = series[idx]
+    prev_qty = int(prev.get("total_qty") or 0)
+    curr_qty = int(curr.get("total_qty") or 0)
+    prev_price = int(prev.get("min_unit") or 0)
+    curr_price = int(curr.get("min_unit") or 0)
+
+    price_change_pct = (
+      round(((curr_price - prev_price) / prev_price) * 100.0, 1)
+      if prev_price > 0
+      else 0.0
+    )
+
+    net_delta = curr_qty - prev_qty
+    # Ignore qty drops accompanied by >10% price crash in the same hour (likely cancel/reprice, not buyout)
+    if net_delta < 0 and price_change_pct < -10.0:
+      bought_qty = 0
+    else:
+      bought_qty = max(0, -net_delta)
+    listed_qty = max(0, net_delta)
+    total_bought += bought_qty
+    total_listed += listed_qty
+    if bought_qty > 0:
+      buy_values.append(bought_qty)
+
+    raw_points.append(
+      {
+        "fetched_at": curr.get("fetched_at"),
+        "bought_qty": bought_qty,
+        "listed_qty": listed_qty,
+        "net_delta": net_delta,
+        "min_unit": curr_price,
+        "price_change_pct": price_change_pct,
+        "is_bulk": False,
+        "is_whale_reset": False,
+      }
+    )
+
+  med_buy = int(median(buy_values)) if buy_values else 0
+  avg_buy = int(round(sum(buy_values) / len(buy_values))) if buy_values else 0
+  max_buy = max(buy_values) if buy_values else 0
+  # A bulk buyout is at least 3x typical hourly buyout and at least 20 units
+  bulk_threshold = max(20, int(round(med_buy * 3.0)))
+
+  bulk_count = 0
+  whale_reset_count = 0
+  for pt in raw_points:
+    if pt["bought_qty"] >= bulk_threshold and pt["bought_qty"] > 0:
+      pt["is_bulk"] = True
+      bulk_count += 1
+      if pt["price_change_pct"] >= 15.0:
+        pt["is_whale_reset"] = True
+        whale_reset_count += 1
+
+  if total_bought > total_listed * 1.25 and total_bought >= 20:
+    pressure = "buying"
+  elif total_listed > total_bought * 1.25 and total_listed >= 20:
+    pressure = "flooding"
+  else:
+    pressure = "balanced"
+
+  return {
+    "summary": {
+      "estimated": True,
+      "avg_hourly_buy": avg_buy,
+      "median_hourly_buy": med_buy,
+      "max_hourly_buy": max_buy,
+      "bulk_threshold": bulk_threshold,
+      "bulk_events_count": bulk_count,
+      "whale_resets_count": whale_reset_count,
+      "total_bought": total_bought,
+      "total_listed": total_listed,
+      "pressure": pressure,
+    },
+    "points": raw_points,
+  }
+
+
+def classify_regime(
+  series: list[dict[str, Any]],
+  tz_offset_hours: int = 2,
+) -> dict[str, Any]:
+  """Classify 7-14d multi-timeframe price regime from daily medians of min_unit."""
+  tz = timezone(timedelta(hours=tz_offset_hours))
+  by_day: dict[str, list[int]] = {}
+  for pt in series:
+    ts = pt.get("fetched_at")
+    price = int(pt.get("min_unit") or 0)
+    if not ts or price <= 0:
+      continue
+    try:
+      dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+      if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+      day_key = dt.astimezone(tz).strftime("%Y-%m-%d")
+      by_day.setdefault(day_key, []).append(price)
+    except Exception:
+      continue
+
+  sorted_days = sorted(by_day.keys())[-14:]
+  daily_medians = [
+    {"day": d, "median": int(median(by_day[d]))}
+    for d in sorted_days
+    if by_day[d]
+  ]
+  vals = [d["median"] for d in daily_medians]
+  n = len(vals)
+  if n < 4:
+    return {
+      "regime": "RANGE",
+      "slope_pct_per_day": 0.0,
+      "block_buy": False,
+      "confidence": "LOW",
+      "daily_medians": daily_medians,
+    }
+
+  # OLS linear slope in %/day normalized by mean daily median
+  mean_x = (n - 1) / 2.0
+  mean_y = sum(vals) / n
+  denom = sum((i - mean_x) ** 2 for i in range(n))
+  slope = (sum((i - mean_x) * (vals[i] - mean_y) for i in range(n)) / denom) if denom > 0 else 0.0
+  slope_pct = round((slope / mean_y) * 100.0, 2) if mean_y > 0 else 0.0
+
+  # Detect recovering after a prior decline (last 2 daily medians strictly rising from a trough)
+  prior_peak = max(vals[:-2]) if n >= 5 else vals[0]
+  if n >= 5 and vals[-1] > vals[-2] > vals[-3] and prior_peak >= vals[-3] * 1.15:
+    regime = "RECOVERING"
+    block_buy = False
+  else:
+    last3_med = median(vals[-3:])
+    prior_slice = vals[:-3][-7:]
+    prior_med = median(prior_slice) if prior_slice else last3_med
+    consec_drops = 0
+    for i in range(n - 1, 0, -1):
+      if vals[i] < vals[i - 1]:
+        consec_drops += 1
+      else:
+        break
+
+    if prior_med > 0 and last3_med < prior_med * 0.60:
+      regime = "CRASH"
+      block_buy = True
+    elif consec_drops >= 3 or slope_pct <= -8.0:
+      regime = "DOWNTREND"
+      block_buy = True
+    elif slope_pct >= 4.0:
+      regime = "UPTREND"
+      block_buy = False
+    else:
+      regime = "RANGE"
+      block_buy = False
+
+  confidence = "HIGH" if n >= 7 else "MEDIUM"
+  return {
+    "regime": regime,
+    "slope_pct_per_day": slope_pct,
+    "block_buy": block_buy,
+    "confidence": confidence,
+    "daily_medians": daily_medians,
+  }

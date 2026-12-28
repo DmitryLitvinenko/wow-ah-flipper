@@ -3,6 +3,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   Line,
   LineChart,
   ReferenceDot,
@@ -12,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Calculator, Clock, Copy, Layers, Star, TrendingUp, X } from "lucide-react";
+import { Activity, Calculator, Clock, Copy, Layers, Star, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
 import { computeChartScale, ScaleMode } from "../chartScale";
 import { formatCopper, formatLocalShortDateTime, formatVol } from "../format";
@@ -78,12 +79,33 @@ export const ItemInspector: React.FC<Props> = ({
     }
   }, [itemId, limit, lang, since]);
 
+  useEffect(() => {
+    if (!itemId || inline || !onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [itemId, inline, onClose]);
+
   if (!itemId) return null;
 
   const stats = data?.stats;
   const heatmap = data?.heatmap;
   const ladder = data?.ladder;
   const myPos = data?.my_position;
+  const demandFlow = data?.demand_flow;
+  const demandSummary = demandFlow?.summary;
+  const demandChartData = (demandFlow?.points || []).map((pt: any) => ({
+    ts: formatLocalShortDateTime(pt.fetched_at, lang),
+    flow: pt.bought_qty > 0 ? pt.bought_qty : -pt.listed_qty,
+    bought_qty: pt.bought_qty,
+    listed_qty: pt.listed_qty,
+    min_unit: pt.min_unit,
+    price_change_pct: pt.price_change_pct,
+    is_bulk: Boolean(pt.is_bulk),
+    is_whale_reset: Boolean(pt.is_whale_reset),
+  }));
 
   const chartData = (data?.series || []).map((r: any) => ({
     ts: formatLocalShortDateTime(r.fetched_at, lang),
@@ -167,6 +189,7 @@ export const ItemInspector: React.FC<Props> = ({
 
   return (
     <div
+      onClick={!inline && onClose ? onClose : undefined}
       className={
         inline
           ? "rounded-2xl border border-[#1f2536] bg-[#0e1118] overflow-hidden"
@@ -174,6 +197,7 @@ export const ItemInspector: React.FC<Props> = ({
       }
     >
       <div
+        onClick={(e) => e.stopPropagation()}
         className={
           inline
             ? "flex w-full flex-col bg-[#0e1118]"
@@ -197,6 +221,22 @@ export const ItemInspector: React.FC<Props> = ({
             {data?.is_1c_deposit && (
               <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 border border-emerald-500/30">
                 {t.badge1cFull}
+              </span>
+            )}
+            {data?.regime?.regime && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
+                  data.regime.regime === "CRASH" || data.regime.regime === "DOWNTREND"
+                    ? "border-rose-500/50 bg-rose-500/20 text-rose-200"
+                    : data.regime.regime === "UPTREND"
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : data.regime.regime === "RECOVERING"
+                    ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                    : "border-slate-500/30 bg-slate-500/10 text-slate-300"
+                }`}
+              >
+                {data.regime.regime} ({data.regime.slope_pct_per_day > 0 ? "+" : ""}
+                {data.regime.slope_pct_per_day}%/д)
               </span>
             )}
           </div>
@@ -349,10 +389,17 @@ export const ItemInspector: React.FC<Props> = ({
               )}
 
               <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-medium text-white">
                     <TrendingUp className="h-4 w-4 text-indigo-400" />
-                    {t.inspPriceChart}
+                    <span>{t.inspPriceChart}</span>
+                    <InfoTip
+                      text={
+                        lang === "ru"
+                          ? "Мин (зелёная) — самая дешёвая цена выкупа в этот час. P10 (синяя) — цена нижних 10% объёма стакана (отсекает 1-шт наживки). P25 (фиолетовая) — цена нижней четверти стакана. Медиана (жёлтый пунктир) — середина рынка (50% дешевле, 50% дороже). «Без спайков» обрезает разовые аномальные пики, чтобы был чётко виден рабочий минимум."
+                          : "Min (green) — lowest buyout price. P10 (blue) — 10th volume percentile (filters 1-unit baits). P25 (purple) — 25th volume percentile. Median (amber dashed) — 50th volume percentile. 'No spikes' clips one-off outlier spikes so the real floor is clearly visible."
+                      }
+                    />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex gap-1 rounded-lg bg-[#0b0d12] p-1 text-xs">
@@ -414,6 +461,25 @@ export const ItemInspector: React.FC<Props> = ({
                     </button>
                   </div>
                 )}
+
+                <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    {t.colNowMin}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-blue-400" />
+                    P10
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-violet-400" />
+                    P25
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-0.5 w-3 border-t-2 border-dashed border-amber-400" />
+                    {t.inspMedian}
+                  </span>
+                </div>
 
                 <div className="h-56 w-full">
                   <ResponsiveContainer width="100%" height="100%">
@@ -502,6 +568,164 @@ export const ItemInspector: React.FC<Props> = ({
                   </ResponsiveContainer>
                 </div>
               </div>
+
+              {demandSummary && demandChartData.length > 0 && (
+                <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-medium text-white">
+                      <Activity className="h-4 w-4 text-emerald-400" />
+                      <span>
+                        {lang === "ru"
+                          ? "Поток продаж и скупка пачками (≈ оценка Δ объёма / час)"
+                          : "Buyout Flow & Bulk Buyers (est. hourly Δ Qty)"}
+                      </span>
+                      <InfoTip
+                        text={
+                          lang === "ru"
+                            ? "Оценка реального спроса по разнице количества на ауке между часовыми срезами. Зелёные столбики вверх — выкупили (шт/ч). Золотые вверх — резкая скупка пачкой (в 3×+ больше обычного). Фиолетовые вверх — «Кит-ресет» (выкупили пачкой и цена взлетела на +15%+). Красные вниз — залили новые лоты."
+                            : "Estimated hourly demand from orderbook quantity delta. Green up = bought units/hr. Amber up = bulk buyout (3x+ typical). Purple up = whale reset (bulk buyout + 15%+ price jump). Red down = newly listed supply."
+                        }
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      <span className="rounded-md border border-[#262d40] bg-[#0e1118] px-2 py-0.5 text-slate-300">
+                        {lang === "ru" ? "Обычно:" : "Typical:"}{" "}
+                        <strong className="text-emerald-300">
+                          ~{demandSummary.median_hourly_buy} {t.qtyShort}/{lang === "ru" ? "ч" : "h"}
+                        </strong>
+                      </span>
+                      <span className="rounded-md border border-[#262d40] bg-[#0e1118] px-2 py-0.5 text-slate-300">
+                        {lang === "ru" ? "Макс/ч:" : "Max/h:"}{" "}
+                        <strong className="text-white">
+                          {demandSummary.max_hourly_buy} {t.qtyShort}
+                        </strong>
+                      </span>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 ${
+                          demandSummary.bulk_events_count > 0
+                            ? "border-amber-500/35 bg-amber-500/15 text-amber-200"
+                            : "border-[#262d40] bg-[#0e1118] text-slate-400"
+                        }`}
+                      >
+                        {lang === "ru" ? "Пачками" : "Bulk"} (≥{demandSummary.bulk_threshold}):{" "}
+                        <strong>{demandSummary.bulk_events_count}</strong>
+                        {demandSummary.whale_resets_count > 0 && (
+                          <span className="ml-1 text-fuchsia-300">
+                            · {lang === "ru" ? "Ресет" : "Reset"}: {demandSummary.whale_resets_count}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 font-sans font-semibold ${
+                          demandSummary.pressure === "buying"
+                            ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+                            : demandSummary.pressure === "flooding"
+                            ? "border-rose-500/35 bg-rose-500/15 text-rose-300"
+                            : "border-[#262d40] bg-[#0e1118] text-slate-400"
+                        }`}
+                      >
+                        {demandSummary.pressure === "buying"
+                          ? lang === "ru"
+                            ? "Скупают"
+                            : "Buying"
+                          : demandSummary.pressure === "flooding"
+                          ? lang === "ru"
+                            ? "Заливают"
+                            : "Flooding"
+                          : lang === "ru"
+                          ? "Баланс"
+                          : "Balanced"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-sm bg-emerald-500" />
+                      {lang === "ru" ? "Выкупили" : "Bought"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-sm bg-amber-400" />
+                      {lang === "ru" ? "Скупка пачкой (3×+)" : "Bulk buyout (3x+)"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-sm bg-fuchsia-400" />
+                      {lang === "ru" ? "Кит-ресет (+15% цена)" : "Whale reset (+15% price)"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-sm bg-rose-500/60" />
+                      {lang === "ru" ? "Залили на аук" : "Listed"}
+                    </span>
+                  </div>
+
+                  <div className="h-36 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={demandChartData}>
+                        <CartesianGrid stroke="#1e2436" strokeDasharray="3 3" />
+                        <XAxis dataKey="ts" tick={{ fill: "#64748b", fontSize: 10 }} minTickGap={30} />
+                        <YAxis tick={{ fill: "#64748b", fontSize: 10 }} width={64} />
+                        <ReferenceLine y={0} stroke="#334155" />
+                        <Tooltip
+                          content={({ active, payload }) => {
+                            if (!active || !payload || !payload.length) return null;
+                            const pt = payload[0]?.payload;
+                            if (!pt) return null;
+                            return (
+                              <div className="rounded-lg border border-[#262d40] bg-[#0e1118] px-3 py-2 text-xs shadow-xl space-y-1">
+                                <div className="font-mono text-[11px] text-slate-400">{pt.ts}</div>
+                                {pt.bought_qty > 0 ? (
+                                  <div className="font-mono font-semibold text-emerald-300">
+                                    {lang === "ru" ? "Выкупили:" : "Bought:"} +{pt.bought_qty} {t.qtyShort}
+                                  </div>
+                                ) : (
+                                  <div className="font-mono font-semibold text-rose-300">
+                                    {lang === "ru" ? "Залили:" : "Listed:"} +{pt.listed_qty} {t.qtyShort}
+                                  </div>
+                                )}
+                                <div className="font-mono text-[11px] text-slate-300">
+                                  {lang === "ru" ? "Цена:" : "Price:"} {formatCopper(pt.min_unit)}{" "}
+                                  {pt.price_change_pct !== 0 && (
+                                    <span
+                                      className={
+                                        pt.price_change_pct > 0 ? "text-emerald-400" : "text-rose-400"
+                                      }
+                                    >
+                                      ({pt.price_change_pct > 0 ? "+" : ""}
+                                      {pt.price_change_pct}%)
+                                    </span>
+                                  )}
+                                </div>
+                                {pt.is_whale_reset ? (
+                                  <div className="text-[11px] font-semibold text-fuchsia-300">
+                                    {lang === "ru"
+                                      ? "Кит-ресет: выкуп пачкой поднял цену!"
+                                      : "Whale reset: bulk buyout spiked price!"}
+                                  </div>
+                                ) : pt.is_bulk ? (
+                                  <div className="text-[11px] font-semibold text-amber-300">
+                                    {lang === "ru" ? "Закупка пачкой (3×+ от нормы)" : "Bulk buyout (3x+ typical)"}
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          }}
+                        />
+                        <Bar dataKey="flow" radius={[2, 2, 0, 0]}>
+                          {demandChartData.map((entry: any, idx: number) => {
+                            let fill = "rgba(244, 63, 94, 0.45)"; // rose for listings
+                            if (entry.flow >= 0) {
+                              if (entry.is_whale_reset) fill = "#e879f9"; // fuchsia whale reset
+                              else if (entry.is_bulk) fill = "#f59e0b"; // amber bulk buy
+                              else fill = "#10b981"; // emerald normal buy
+                            }
+                            return <Cell key={`cell-${idx}`} fill={fill} />;
+                          })}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
 
               <div className="rounded-xl border border-[#23293a] bg-[#131722] p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

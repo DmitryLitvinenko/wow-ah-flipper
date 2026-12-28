@@ -137,4 +137,11 @@ export const api = {
         since ? `&since=${encodeURIComponent(since)}` : ""
       }`
     ),
+  getActions: (lang: Lang, since = "") =>
+    req<any>(`/api/actions?lang=${lang}${since ? `&since=${encodeURIComponent(since)}` : ""}`),
+  setNotifications: (enabled: boolean) =>
+    req<any>("/api/app/notifications", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
 };

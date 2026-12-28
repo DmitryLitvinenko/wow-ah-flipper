@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -151,6 +151,23 @@ class MarketStorage:
 
         CREATE INDEX IF NOT EXISTS idx_portfolio_trades_ts ON portfolio_trades (ts DESC, id DESC);
         CREATE INDEX IF NOT EXISTS idx_portfolio_trades_item ON portfolio_trades (item_id, side);
+
+        CREATE TABLE IF NOT EXISTS signal_journal (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          snapshot_id INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          item_id INTEGER NOT NULL,
+          strategy TEXT NOT NULL,
+          buy_price INTEGER NOT NULL,
+          target_price INTEGER NOT NULL,
+          regime TEXT NOT NULL DEFAULT 'RANGE',
+          confidence TEXT NOT NULL DEFAULT 'MEDIUM',
+          evaluated_at TEXT,
+          max_price_48h INTEGER,
+          outcome TEXT NOT NULL DEFAULT 'PENDING',
+          UNIQUE (snapshot_id, item_id, strategy)
+        );
+        CREATE INDEX IF NOT EXISTS idx_signal_journal_outcome ON signal_journal (outcome, created_at);
         """
       )
       self._migrate_orderbook_columns(conn)
@@ -977,3 +994,163 @@ class MarketStorage:
         ).fetchone()[0]
       )
     return {"total_commodities": total, "indexed_commodities": indexed}
+
+  def find_item_id_by_name(self, name: str) -> int:
+    """Resolve item_id by exact case-insensitive Russian/English item name."""
+    target = (name or "").strip().lower()
+    if not target:
+      return 0
+    with self._connect() as conn:
+      for r in conn.execute("SELECT item_id, name_ru, name_en FROM item_meta"):
+        if str(r["name_ru"] or "").strip().lower() == target or str(r["name_en"] or "").strip().lower() == target:
+          return int(r["item_id"])
+      for r in conn.execute("SELECT item_id, name FROM item_locales"):
+        if str(r["name"] or "").strip().lower() == target:
+          return int(r["item_id"])
+    return 0
+
+  def log_signals(
+    self,
+    snapshot_id: int,
+    created_at: str,
+    signals: list[dict[str, Any]],
+    max_rows: int = 5000,
+  ) -> int:
+    """Persist top signals into signal_journal with FIFO cap."""
+    if not signals:
+      return 0
+    inserted = 0
+    with self._connect() as conn:
+      for s in signals:
+        iid = int(s.get("item_id") or 0)
+        buy_p = int(s.get("buy_max") or s.get("buy_price") or 0)
+        tgt_p = int(s.get("sell_target") or s.get("target_price") or 0)
+        if iid <= 0 or buy_p <= 0 or tgt_p <= 0:
+          continue
+        cur = conn.execute(
+          """
+          INSERT OR IGNORE INTO signal_journal (
+            snapshot_id, created_at, item_id, strategy, buy_price, target_price, regime, confidence
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          """,
+          (
+            int(snapshot_id),
+            str(created_at),
+            iid,
+            str(s.get("strategy") or "scanner"),
+            buy_p,
+            tgt_p,
+            str(s.get("regime") or "RANGE"),
+            str(s.get("confidence") or "MEDIUM"),
+          ),
+        )
+        inserted += cur.rowcount
+      # Enforce FIFO cap
+      conn.execute(
+        """
+        DELETE FROM signal_journal
+        WHERE id NOT IN (
+          SELECT id FROM signal_journal ORDER BY id DESC LIMIT ?
+        )
+        """,
+        (max(1, int(max_rows)),),
+      )
+    return inserted
+
+  def evaluate_signal_outcomes(
+    self,
+    now_utc: datetime | None = None,
+    future_max_price_fn: Any = None,
+    region: str = "eu",
+    ruleset_id: int = 1,
+    house_id: int = 113,
+  ) -> int:
+    """Evaluate PENDING signals older than 24h against subsequent max min_unit prices."""
+    now = now_utc or datetime.now(timezone.utc)
+    cutoff_24h = (now - timedelta(hours=24)).isoformat()
+    evaluated = 0
+    with self._connect() as conn:
+      pending = conn.execute(
+        """
+        SELECT id, created_at, item_id, buy_price, target_price
+        FROM signal_journal
+        WHERE outcome = 'PENDING' AND created_at <= ?
+        ORDER BY id ASC
+        LIMIT 200
+        """,
+        (cutoff_24h,),
+      ).fetchall()
+      for row in pending:
+        iid = int(row["item_id"])
+        created = str(row["created_at"])
+        if future_max_price_fn is not None:
+          max_p = int(future_max_price_fn(iid, created) or 0)
+        else:
+          r_max = conn.execute(
+            """
+            SELECT MAX(o.min_unit) AS mx
+            FROM orderbook o
+            JOIN snapshots s ON s.id = o.snapshot_id
+            WHERE o.item_id = ? AND s.region = ? AND s.ruleset_id = ? AND s.house_id = ?
+              AND s.source_type = 'commodities' AND s.fetched_at > ?
+            """,
+            (iid, region, ruleset_id, house_id, created),
+          ).fetchone()
+          max_p = int(r_max["mx"] or 0) if r_max else 0
+        if max_p <= 0:
+          continue
+        buy_p = int(row["buy_price"])
+        tgt_p = int(row["target_price"])
+        # WIN if price reached breakeven + at least 50% of target upside (or >= target * 0.95)
+        breakeven = int(round(buy_p / 0.95))
+        win_threshold = max(breakeven, int(round(buy_p + (tgt_p - buy_p) * 0.7)))
+        outcome = "WIN" if max_p >= win_threshold else "LOSS"
+        conn.execute(
+          """
+          UPDATE signal_journal
+          SET evaluated_at = ?, max_price_48h = ?, outcome = ?
+          WHERE id = ?
+          """,
+          (now.isoformat(), max_p, outcome, int(row["id"])),
+        )
+        evaluated += 1
+    return evaluated
+
+  def get_strategy_win_rates(
+    self,
+    days: int = 7,
+    now_utc: datetime | None = None,
+  ) -> dict[str, dict[str, Any]]:
+    """Return win-rate statistics per strategy over the last N days."""
+    now = now_utc or datetime.now(timezone.utc)
+    since_iso = (now - timedelta(days=days)).isoformat()
+    out: dict[str, dict[str, Any]] = {}
+    with self._connect() as conn:
+      rows = conn.execute(
+        """
+        SELECT strategy,
+               COUNT(*) AS total,
+               SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END) AS wins
+        FROM signal_journal
+        WHERE outcome IN ('WIN', 'LOSS') AND created_at >= ?
+        GROUP BY strategy
+        """,
+        (since_iso,),
+      ).fetchall()
+      for r in rows:
+        tot = int(r["total"] or 0)
+        wins = int(r["wins"] or 0)
+        out[str(r["strategy"])] = {
+          "wins": wins,
+          "total": tot,
+          "win_rate_pct": round((wins / tot) * 100.0, 1) if tot > 0 else 0.0,
+        }
+    return out
+
+  def list_signal_journal(self, limit: int = 50) -> list[dict[str, Any]]:
+    with self._connect() as conn:
+      rows = conn.execute(
+        "SELECT * FROM signal_journal ORDER BY id DESC LIMIT ?",
+        (int(limit),),
+      ).fetchall()
+    return [dict(r) for r in rows]
