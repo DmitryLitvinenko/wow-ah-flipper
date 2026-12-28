@@ -105,6 +105,13 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  checkUpdate: (force = false) =>
+    req<any>(`/api/app/update/check${force ? "?force=1" : ""}`),
+  applyUpdate: () =>
+    req<any>("/api/app/update/apply", {
+      method: "POST",
+      body: "{}",
+    }),
   collectNow: () => req<any>("/api/collect", { method: "POST", body: "{}" }),
   portfolio: (lang: Lang) => req<any>(`/api/portfolio?lang=${lang}`),
   setCostBasis: (item_id: number, avg_buy_unit: number, note = "") =>

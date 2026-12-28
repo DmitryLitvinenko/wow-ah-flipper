@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Calendar,
   Check,
+  CheckCircle2,
   Coins,
+  Download,
   Plus,
   Power,
   PowerOff,
@@ -72,12 +74,47 @@ export default function App() {
   const [togglingWatch, setTogglingWatch] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [appState, setAppState] = useState<"running" | "restarting" | "stopped">("running");
+  const [updateInfo, setUpdateInfo] = useState<any>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const reqSeqRef = useRef(0);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
+  }, []);
+
+  const handleCheckUpdate = useCallback(
+    async (force = false, silent = false) => {
+      setCheckingUpdate(true);
+      try {
+        const res = await api.checkUpdate(force);
+        setUpdateInfo(res);
+        if (!silent) {
+          if (res.status === "update_available") {
+            notify(
+              lang === "ru"
+                ? `Доступно обновление (+${res.behind_count})`
+                : `Update available (+${res.behind_count})`
+            );
+          } else if (res.status === "up_to_date") {
+            notify(lang === "ru" ? "Установлена последняя версия" : "App is up to date");
+          } else if (res.error) {
+            notify(`Update check: ${res.error}`);
+          }
+        }
+      } catch (err: any) {
+        if (!silent) notify(`Update check error: ${err?.message || err}`);
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [lang]
+  );
+
+  useEffect(() => {
+    handleCheckUpdate(false, true);
   }, []);
 
   const nextCountdown = useMemo(() => {
@@ -267,6 +304,47 @@ export default function App() {
     }, 400);
   };
 
+  const handleApplyUpdate = async () => {
+    if (applyingUpdate) return;
+    setApplyingUpdate(true);
+    try {
+      const res = await api.applyUpdate();
+      if (!res?.ok) {
+        notify(res?.error || (lang === "ru" ? "Ошибка обновления" : "Update failed"));
+        setApplyingUpdate(false);
+        return;
+      }
+      if (res.status === "up_to_date") {
+        setUpdateInfo(res.info || { status: "up_to_date", update_available: false });
+        notify(lang === "ru" ? "Уже актуальная версия" : "Already up to date");
+        setApplyingUpdate(false);
+        return;
+      }
+      // Server is restarting with the newly pulled code & rebuilt UI
+      setAppState("restarting");
+      const start = Date.now();
+      const poll = setInterval(async () => {
+        if (Date.now() - start > 25000) {
+          clearInterval(poll);
+          setAppState("stopped");
+          return;
+        }
+        try {
+          const h = await api.getHealth();
+          if (h?.ok) {
+            clearInterval(poll);
+            window.location.reload();
+          }
+        } catch {
+          // Wait for server to restart
+        }
+      }, 500);
+    } catch (err: any) {
+      notify(`Update error: ${err?.message || err}`);
+      setApplyingUpdate(false);
+    }
+  };
+
   const handleShutdownApp = async () => {
     try {
       await api.shutdownApp();
@@ -317,10 +395,61 @@ export default function App() {
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-500 font-bold text-white shadow-lg shadow-indigo-500/20">
             AH
           </div>
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold tracking-tight text-white">{t.appTitle}</div>
             <div className="font-mono text-[10px] text-slate-400">
-              v{status?.version || "2.1.0"} · EU #{status?.house_id || 113}
+              v{status?.version || "3.6.0"} · EU #{status?.house_id || 113}
+            </div>
+            <div className="mt-1.5">
+              {updateInfo?.update_available ? (
+                <button
+                  onClick={handleApplyUpdate}
+                  disabled={applyingUpdate}
+                  title={(updateInfo.commits || []).join("\n") || "Pull latest version & restart"}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 transition disabled:opacity-50"
+                >
+                  <Download className={`h-3 w-3 ${applyingUpdate ? "animate-bounce" : ""}`} />
+                  {applyingUpdate
+                    ? lang === "ru"
+                      ? "Обновляю..."
+                      : "Updating..."
+                    : lang === "ru"
+                    ? `Обновить (+${updateInfo.behind_count})`
+                    : `Update (+${updateInfo.behind_count})`}
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleCheckUpdate(true, false)}
+                  disabled={checkingUpdate}
+                  title={
+                    updateInfo?.error
+                      ? `Check failed: ${updateInfo.error}`
+                      : lang === "ru"
+                      ? "Нажми, чтобы проверить обновления на GitHub"
+                      : "Click to check GitHub for updates"
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                    updateInfo?.status === "error"
+                      ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                  }`}
+                >
+                  {checkingUpdate ? (
+                    <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-2.5 w-2.5" />
+                  )}
+                  {checkingUpdate
+                    ? lang === "ru"
+                      ? "Проверка..."
+                      : "Checking..."
+                    : updateInfo?.status === "error"
+                    ? lang === "ru"
+                      ? "Проверить"
+                      : "Retry check"
+                    : "Up to date"}
+                </button>
+              )}
             </div>
           </div>
         </div>

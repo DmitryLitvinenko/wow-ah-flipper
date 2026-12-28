@@ -55,6 +55,7 @@ from ah_flipper.portfolio import (
   parse_lua_saved_variables,
 )
 from ah_flipper.storage import MarketStorage
+from ah_flipper.updater import apply_update, check_for_updates
 
 DB_PATH = ROOT_DIR / "data" / "market.db"
 WATCH_LOG_PATH = ROOT_DIR / "data" / "watch.log"
@@ -116,6 +117,8 @@ class FlipperService:
     self._meta_inflight: set[int] = set()
     self._meta_lock = threading.Lock()
     self._catalog_syncing = False
+    self._update_cache: tuple[float, dict[str, Any]] | None = None
+    self._update_lock = threading.Lock()
 
   def _get_blizz_client(self) -> BlizzardForeverClient | None:
     if self._blizz_client is not None:
@@ -847,6 +850,23 @@ class FlipperService:
     except OSError as exc:
       return {"ok": False, "error": str(exc)}
 
+  def check_app_update(self, force: bool = False) -> dict[str, Any]:
+    with self._update_lock:
+      now = time.monotonic()
+      if not force and self._update_cache is not None:
+        cached_at, cached_res = self._update_cache
+        if now - cached_at < 60.0:
+          return cached_res
+      res = check_for_updates(ROOT_DIR, fetch=True)
+      self._update_cache = (now, res)
+      return res
+
+  def apply_app_update(self) -> dict[str, Any]:
+    with self._update_lock:
+      res = apply_update(ROOT_DIR, log_fn=self._append_watch_log)
+      self._update_cache = None
+      return res
+
   def launch_watch_console(self, minute: int = 4, background: bool = False) -> dict[str, Any]:
     """Launch cli.py watch either as a detached background daemon (live in-app logs) or in macOS Terminal."""
     if self.get_status().get("watch_running"):
@@ -1117,6 +1137,10 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/logs/stream":
         self._handle_logs_sse()
         return
+      if path == "/api/app/update/check":
+        force = q_str("force", "0") in ("1", "true", "yes")
+        self._send_json(SERVICE.check_app_update(force=force))
+        return
 
       # Serve built static frontend if present
       self._serve_static(path)
@@ -1186,6 +1210,12 @@ class FlipperHTTPHandler(BaseHTTPRequestHandler):
       if path == "/api/app/restart":
         self._send_json({"ok": True, "message": "Desktop app restarting (console watch untouched)."})
         schedule_app_restart()
+        return
+      if path == "/api/app/update/apply":
+        res = SERVICE.apply_app_update()
+        self._send_json(res)
+        if res.get("ok") and res.get("restarting"):
+          schedule_app_restart()
         return
       if path == "/api/collect":
         self._send_json(SERVICE.trigger_collect_now())
