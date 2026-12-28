@@ -29,6 +29,7 @@ from ah_flipper import __version__
 from ah_flipper.analytics import (
   EVENT_PRESETS,
   compute_auto_ladder,
+  compute_demand_flow,
   compute_heatmap,
   compute_troll_filtered_stats,
   scan_1c_deposit_swings,
@@ -740,6 +741,7 @@ class FlipperService:
       "stats": stats,
       "heatmap": heatmap,
       "ladder": ladder,
+      "demand_flow": compute_demand_flow(series),
       "series": series,
     }
 

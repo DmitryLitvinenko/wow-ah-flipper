@@ -853,3 +853,97 @@ def scan_patterns(
       per_type[t] = per_type.get(t, 0) + 1
       balanced.append(r)
   return balanced[:limit]
+
+
+def compute_demand_flow(series: list[dict[str, Any]]) -> dict[str, Any]:
+  """Compute hourly net buyout vs listing flow and detect bulk/whale buyout events."""
+  empty_summary = {
+    "avg_hourly_buy": 0,
+    "median_hourly_buy": 0,
+    "max_hourly_buy": 0,
+    "bulk_threshold": 0,
+    "bulk_events_count": 0,
+    "whale_resets_count": 0,
+    "total_bought": 0,
+    "total_listed": 0,
+    "pressure": "balanced",
+  }
+  if len(series) < 2:
+    return {"summary": empty_summary, "points": []}
+
+  raw_points: list[dict[str, Any]] = []
+  buy_values: list[int] = []
+  total_bought = 0
+  total_listed = 0
+
+  for idx in range(1, len(series)):
+    prev = series[idx - 1]
+    curr = series[idx]
+    prev_qty = int(prev.get("total_qty") or 0)
+    curr_qty = int(curr.get("total_qty") or 0)
+    prev_price = int(prev.get("min_unit") or 0)
+    curr_price = int(curr.get("min_unit") or 0)
+
+    net_delta = curr_qty - prev_qty
+    bought_qty = max(0, -net_delta)
+    listed_qty = max(0, net_delta)
+    total_bought += bought_qty
+    total_listed += listed_qty
+    if bought_qty > 0:
+      buy_values.append(bought_qty)
+
+    price_change_pct = (
+      round(((curr_price - prev_price) / prev_price) * 100.0, 1)
+      if prev_price > 0
+      else 0.0
+    )
+    raw_points.append(
+      {
+        "fetched_at": curr.get("fetched_at"),
+        "bought_qty": bought_qty,
+        "listed_qty": listed_qty,
+        "net_delta": net_delta,
+        "min_unit": curr_price,
+        "price_change_pct": price_change_pct,
+        "is_bulk": False,
+        "is_whale_reset": False,
+      }
+    )
+
+  med_buy = int(median(buy_values)) if buy_values else 0
+  avg_buy = int(round(sum(buy_values) / len(buy_values))) if buy_values else 0
+  max_buy = max(buy_values) if buy_values else 0
+  # A bulk buyout is at least 3x typical hourly buyout and at least 20 units
+  bulk_threshold = max(20, int(round(med_buy * 3.0)))
+
+  bulk_count = 0
+  whale_reset_count = 0
+  for pt in raw_points:
+    if pt["bought_qty"] >= bulk_threshold and pt["bought_qty"] > 0:
+      pt["is_bulk"] = True
+      bulk_count += 1
+      if pt["price_change_pct"] >= 15.0:
+        pt["is_whale_reset"] = True
+        whale_reset_count += 1
+
+  if total_bought > total_listed * 1.25 and total_bought >= 20:
+    pressure = "buying"
+  elif total_listed > total_bought * 1.25 and total_listed >= 20:
+    pressure = "flooding"
+  else:
+    pressure = "balanced"
+
+  return {
+    "summary": {
+      "avg_hourly_buy": avg_buy,
+      "median_hourly_buy": med_buy,
+      "max_hourly_buy": max_buy,
+      "bulk_threshold": bulk_threshold,
+      "bulk_events_count": bulk_count,
+      "whale_resets_count": whale_reset_count,
+      "total_bought": total_bought,
+      "total_listed": total_listed,
+      "pressure": pressure,
+    },
+    "points": raw_points,
+  }
