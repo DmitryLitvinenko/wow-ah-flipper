@@ -705,6 +705,7 @@ export default function App() {
               lang={lang}
               onInspect={setInspectItemId}
               onGoPortfolio={() => setTab("portfolio")}
+              onRefresh={refreshAll}
               onTestTelegram={async () => {
                 try {
                   const r = await api.testTelegram();

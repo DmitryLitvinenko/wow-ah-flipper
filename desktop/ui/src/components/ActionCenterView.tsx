@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Mail,
+  RefreshCw,
   Send,
   Sparkles,
   Target,
@@ -24,6 +25,7 @@ interface Props {
   onToggleNotifications: (enabled: boolean) => void;
   onTestTelegram: () => void;
   onGoPortfolio: () => void;
+  onRefresh: () => void;
 }
 
 const REGIME_STYLES: Record<string, { labelRu: string; labelEn: string; cls: string }> = {
@@ -84,8 +86,10 @@ export const ActionCenterView: React.FC<Props> = ({
   onToggleNotifications,
   onTestTelegram,
   onGoPortfolio,
+  onRefresh,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [tierFilter, setTierFilter] = useState<"all" | "burnable" | "crates">("all");
 
   if (!data) {
     return (
@@ -103,6 +107,10 @@ export const ActionCenterView: React.FC<Props> = ({
   const winRates: Record<string, { wins: number; total: number; win_rate_pct: number }> =
     data.win_rates || {};
   const buys: any[] = data.buy || [];
+  const burnableBuys = buys.filter((b) => b.item_tier !== "CRATE_ORDER");
+  const crateBuys = buys.filter((b) => b.item_tier === "CRATE_ORDER");
+  const visibleBuys =
+    tierFilter === "burnable" ? burnableBuys : tierFilter === "crates" ? crateBuys : buys;
   const myLots: any[] = data.my_lots || [];
   const mailItems: any[] = data.mail || [];
   const notifOn = Boolean(data.notifications_enabled);
@@ -214,7 +222,7 @@ export const ActionCenterView: React.FC<Props> = ({
               </button>
             </div>
           </div>
-          <div className="mt-1">
+          <div className="mt-1 flex items-center justify-between gap-2">
             {staleHours === null ? (
               <div className="text-xs text-slate-400">
                 {lang === "ru" ? "Нет данных аддона" : "No addon data"}
@@ -222,8 +230,8 @@ export const ActionCenterView: React.FC<Props> = ({
             ) : isStale ? (
               <div className="text-xs font-semibold text-rose-200">
                 {lang === "ru"
-                  ? `Устарело (${staleHours}ч) — сделай /reload`
-                  : `Stale (${staleHours}h ago) — /reload in WoW`}
+                  ? `Устарело (${staleHours}ч) — /reload`
+                  : `Stale (${staleHours}h) — /reload`}
               </div>
             ) : (
               <div className="text-xs font-medium text-emerald-300">
@@ -232,6 +240,13 @@ export const ActionCenterView: React.FC<Props> = ({
                   : `Fresh (${staleHours}h ago)`}
               </div>
             )}
+            <button
+              onClick={onRefresh}
+              title={lang === "ru" ? "Обновить данные" : "Refresh data"}
+              className="rounded-md border border-[#262d40] bg-[#161a26] p-1 text-slate-400 hover:text-white transition"
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
           </div>
         </div>
       </div>
@@ -263,11 +278,44 @@ export const ActionCenterView: React.FC<Props> = ({
       {/* BLOCK 1: Ranked Buy Table */}
       <div className="rounded-2xl border border-[#1f2536] bg-[#111520] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1f2536] px-5 py-3.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Sparkles className="h-4 w-4 text-emerald-400" />
-            {lang === "ru"
-              ? "Что купить сейчас (проверено от падающих ножей · лимит 22% кэша)"
-              : "What to buy now (anti-falling-knife · 22% cash cap)"}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+              {lang === "ru"
+                ? "Что купить сейчас (лимит 22% кэша)"
+                : "What to buy now (22% cash cap)"}
+            </div>
+            <div className="flex items-center gap-1 rounded-lg bg-[#0b0d12] p-0.5 text-[11px]">
+              {[
+                { id: "all", label: lang === "ru" ? `Все (${buys.length})` : `All (${buys.length})` },
+                {
+                  id: "burnable",
+                  label:
+                    lang === "ru"
+                      ? `Расходники и ресы (${burnableBuys.length})`
+                      : `Consumables (${burnableBuys.length})`,
+                },
+                {
+                  id: "crates",
+                  label:
+                    lang === "ru"
+                      ? `Ящики / Зад. (${crateBuys.length})`
+                      : `Crates (${crateBuys.length})`,
+                },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setTierFilter(f.id as "all" | "burnable" | "crates")}
+                  className={`rounded-md px-2 py-0.5 font-medium transition ${
+                    tierFilter === f.id
+                      ? "bg-indigo-500/25 text-indigo-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex flex-wrap gap-2 text-[11px] font-mono text-slate-400">
             {Object.entries(winRates).map(([strat, st]) => (
@@ -281,7 +329,7 @@ export const ActionCenterView: React.FC<Props> = ({
           </div>
         </div>
 
-        {buys.length === 0 ? (
+        {visibleBuys.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400">
             {lang === "ru"
               ? "Сейчас нет безопасных покупок (все кандидаты либо в падающем тренде, либо без запаса ROI). Лучше подождать следующий срез."
@@ -302,9 +350,15 @@ export const ActionCenterView: React.FC<Props> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1a2030]">
-                {buys.map((b) => {
+                {visibleBuys.map((b) => {
                   const reg = REGIME_STYLES[b.regime] || REGIME_STYLES.RANGE;
                   const wr = winRates[b.strategy];
+                  const tierBadge =
+                    b.item_tier === "CRATE_ORDER"
+                      ? { ru: "Ящик/Зад.", en: "Crate", cls: "border-amber-500/30 bg-amber-500/10 text-amber-300" }
+                      : b.item_tier === "TRADE_GOOD"
+                      ? { ru: "Ресурс", en: "Reagent", cls: "border-teal-500/30 bg-teal-500/10 text-teal-300" }
+                      : { ru: "Расходник", en: "Consumable", cls: "border-indigo-500/35 bg-indigo-500/15 text-indigo-200" };
                   return (
                     <tr
                       key={b.item_id}
@@ -318,7 +372,10 @@ export const ActionCenterView: React.FC<Props> = ({
                             <div className="font-medium text-white truncate max-w-[220px]">
                               {b.name}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <span className={`rounded border px-1.5 py-0.2 ${tierBadge.cls}`}>
+                                {lang === "ru" ? tierBadge.ru : tierBadge.en}
+                              </span>
                               <span className={`rounded border px-1.5 py-0.2 ${reg.cls}`}>
                                 {lang === "ru" ? reg.labelRu : reg.labelEn}
                               </span>
