@@ -627,7 +627,9 @@ def build_portfolio_summary(
 
     realized_profit: int | None = None
     realized_roi: float | None = None
-    if side == "sell" and cost_u > 0:
+    # Ignore corrupt 1c invoice records when cost basis is real (>= 50c)
+    is_corrupt_1c_sale = side == "sell" and up <= 2 and cost_u >= 50
+    if side == "sell" and cost_u > 0 and not is_corrupt_1c_sale:
       net_unit = up * 0.95
       realized_profit = int(round(q * (net_unit - cost_u)))
       realized_roi = round(((net_unit - cost_u) / cost_u) * 100.0, 1)

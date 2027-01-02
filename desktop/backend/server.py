@@ -937,7 +937,7 @@ class FlipperService:
     # Merge signals from Scanner, 1c Swings, and Patterns
     raw_candidates: list[dict[str, Any]] = []
     try:
-      sc = self.get_scanner(budget_gold=cash_gold, min_roi=15.0, lang=lang, since_iso=since_iso, top=20)
+      sc = self.get_scanner(budget_gold=cash_gold, min_roi=12.0, lang=lang, since_iso=since_iso, top=35)
       for op in sc.get("opportunities") or []:
         raw_candidates.append(
           {
@@ -1027,7 +1027,15 @@ class FlipperService:
       c["regime"] = seen_reg[iid]
       checked_candidates.append(c)
 
-    buy_actions = build_buy_actions(checked_candidates, cash_copper=cash_copper, max_bankroll_share=0.22, limit=10)
+    positions = portfolio.get("positions") or []
+    held_ah_ids = {int(p["item_id"]) for p in positions if int(p.get("qty_ah") or 0) > 0}
+    buy_actions = build_buy_actions(
+      checked_candidates,
+      cash_copper=cash_copper,
+      max_bankroll_share=0.22,
+      limit=12,
+      held_item_ids=held_ah_ids,
+    )
 
     # Log top buy actions into Signal Journal and evaluate mature signals
     if snap_id > 0 and buy_actions:
@@ -1039,7 +1047,6 @@ class FlipperService:
     win_rates = self.storage.get_strategy_win_rates(days=7)
 
     # Build per-lot actions for active AH positions
-    positions = portfolio.get("positions") or []
     lot_regimes: dict[int, str] = {}
     lot_windows: dict[int, str] = {}
     for pos in positions:

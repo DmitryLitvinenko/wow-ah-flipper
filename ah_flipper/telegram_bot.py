@@ -129,8 +129,9 @@ def format_buy_message(actions: dict[str, Any]) -> str:
     return f"<b>🛒 Что купить сейчас</b> (нал: {_fmt_gold(cash)})\nСейчас нет безопасных сделок — ждём следующий срез."
   lines = [f"<b>🛒 Что купить сейчас</b> (нал: {_fmt_gold(cash)}, лимит 22%):"]
   for i, b in enumerate(buys[:6], 1):
+    icon = "📦" if b.get("item_tier") == "CRATE_ORDER" else ("🌿" if b.get("item_tier") == "TRADE_GOOD" else "🧪")
     lines.append(
-      f"{i}. <b>{b['name']}</b> [{b.get('regime', 'RANGE')}]\n"
+      f"{i}. {icon} <b>{b['name']}</b> [{b.get('regime', 'RANGE')}]\n"
       f"   Купить: {_fmt_gold(b['buy_max'])} ×{b['suggested_qty']} ({_fmt_gold(b['suggested_budget'])}) → "
       f"Продать: {_fmt_gold(b['sell_target'])}\n"
       f"   Профит: <b>+{_fmt_gold(b['est_profit_copper'])} (+{b['roi_pct']}%)</b> · {b.get('sell_window', '6-24h')}"
@@ -154,7 +155,13 @@ def format_super_buy_message(actions: dict[str, Any]) -> str:
     and float(b.get("est_daily_vol") or 0.0) >= 400.0
     and int(b.get("est_profit_copper") or 0) >= min_profit
   ]
-  elite.sort(key=lambda b: (int(b.get("est_profit_copper") or 0), float(b.get("roi_pct") or 0.0)), reverse=True)
+  elite.sort(
+    key=lambda b: (
+      b.get("item_tier") == "CRATE_ORDER",
+      -int(b.get("est_profit_copper") or 0),
+      -float(b.get("roi_pct") or 0.0),
+    )
+  )
 
   if not elite:
     return (

@@ -1028,7 +1028,7 @@ def classify_regime(
     if prior_med > 0 and last3_med < prior_med * 0.60:
       regime = "CRASH"
       block_buy = True
-    elif consec_drops >= 3 or slope_pct <= -8.0:
+    elif consec_drops >= 3 or slope_pct <= -4.5:
       regime = "DOWNTREND"
       block_buy = True
     elif slope_pct >= 4.0:

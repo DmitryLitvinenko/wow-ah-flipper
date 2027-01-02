@@ -6,21 +6,59 @@ from typing import Any
 
 BLOCKED_REGIMES = {"CRASH", "DOWNTREND"}
 
+CRATE_ORDER_KEYWORDS = (
+  "перехваченный ящик",
+  "запечатанное задание",
+  "бродильный аппарат",
+  "теплица",
+  "веселый камень",
+  "лагерная палатка",
+  "зачарованная лютня",
+  "знамя фракции",
+  "колодец маны",
+  "ароматная свеча",
+  "intercepted crate",
+  "sealed order",
+)
+
+TIER_SCORE_MULT = {
+  "CONSUMABLE": 1.45,
+  "TRADE_GOOD": 1.20,
+  "CRATE_ORDER": 0.55,
+}
+
+
+def classify_item_tier(name: str, category: str = "", is_1c_deposit: bool = False) -> str:
+  """Classify an item into burnable CONSUMABLE, TRADE_GOOD, or profession/1c CRATE_ORDER."""
+  low_name = (name or "").lower()
+  low_cat = (category or "").lower()
+  if any(kw in low_name for kw in CRATE_ORDER_KEYWORDS):
+    return "CRATE_ORDER"
+  if "хозяйствен" in low_cat or "trade" in low_cat or "reagent" in low_cat:
+    return "TRADE_GOOD"
+  if "расход" in low_cat or "consumable" in low_cat:
+    return "CONSUMABLE"
+  if is_1c_deposit:
+    return "CRATE_ORDER"
+  return "CONSUMABLE"
+
 
 def build_buy_actions(
   candidates: list[dict[str, Any]],
   cash_copper: int,
   max_bankroll_share: float = 0.22,
   limit: int = 12,
+  held_item_ids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-  """Deduplicate multi-strategy buy signals, block downtrends, and size to real cash."""
+  """Deduplicate multi-strategy buy signals, block downtrends, exclude held lots, and prioritize consumables."""
   safe_share = min(0.25, max(0.05, float(max_bankroll_share)))
   per_item_cap = max(10_000, int(cash_copper * safe_share)) if cash_copper > 0 else 50_000
+  held = held_item_ids or set()
 
   best_by_item: dict[int, dict[str, Any]] = {}
   for cand in candidates:
     iid = int(cand.get("item_id") or 0)
-    if iid <= 0:
+    if iid <= 0 or iid in held:
       continue
     regime = str(cand.get("regime") or "RANGE").upper()
     if regime in BLOCKED_REGIMES:
@@ -29,12 +67,22 @@ def build_buy_actions(
     sell_unit = int(cand.get("sell_unit") or 0)
     if buy_unit <= 0 or sell_unit <= buy_unit:
       continue
-    score = float(cand.get("score") or 0.0)
+    tier = classify_item_tier(
+      str(cand.get("name") or ""),
+      str(cand.get("category") or ""),
+      bool(cand.get("is_1c_deposit")),
+    )
+    weighted_score = float(cand.get("score") or 0.0) * TIER_SCORE_MULT.get(tier, 1.0)
     prev = best_by_item.get(iid)
-    if prev is None or score > float(prev.get("score") or 0.0):
-      best_by_item[iid] = {**cand, "regime": regime}
+    if prev is None or weighted_score > float(prev.get("_weighted_score") or 0.0):
+      best_by_item[iid] = {
+        **cand,
+        "regime": regime,
+        "item_tier": tier,
+        "_weighted_score": weighted_score,
+      }
 
-  ranked = sorted(best_by_item.values(), key=lambda r: float(r.get("score") or 0.0), reverse=True)
+  ranked = sorted(best_by_item.values(), key=lambda r: float(r.get("_weighted_score") or 0.0), reverse=True)
   results: list[dict[str, Any]] = []
   for item in ranked[:limit]:
     buy_unit = int(item["buy_unit"])
@@ -65,6 +113,7 @@ def build_buy_actions(
         "category": str(item.get("category") or ""),
         "vendor_price": item.get("vendor_price"),
         "is_1c_deposit": bool(item.get("is_1c_deposit")),
+        "item_tier": str(item.get("item_tier") or "CONSUMABLE"),
         "strategy": str(item.get("strategy") or "scanner"),
         "regime": str(item["regime"]),
         "confidence": str(item.get("confidence") or "MEDIUM"),
